@@ -115,7 +115,8 @@ test('the seeded patterns match the real model ids and nothing else', () => {
   const pats = Object.keys(applyConfigDefaults({}).modelReasoningEffort);
   const rx = (p) => new RegExp('^' + p.replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
   const hits = (id) => pats.some((p) => rx(p).test(id));
-  assert.ok(hits('unsloth_Qwen3.6-35B-A3B-GGUF'), 'the duo worker');
+  assert.ok(hits('ggml-org_Qwen4-35B-A3B-GGUF'), 'the duo worker');
+  assert.ok(hits('unsloth_Qwen3.6-35B-A3B-GGUF'), 'the former worker, still installed');
   assert.ok(hits('unsloth_Qwen3.8-Flash-Next-GGUF'), 'the duo planner');
   assert.ok(hits('unsloth_Qwen3.8-27B-GGUF'), 'the 27B');
   assert.equal(hits('Qwen_Qwen3-8B-GGUF'), false, 'Qwen3-8B is a different family');
@@ -160,6 +161,8 @@ test('the seeded defaults match their real model ids through the REAL matcher', 
     return null;
   };
   assert.equal(effortFor('unsloth_Qwen3.6-35B-A3B-GGUF'), 'medium');
+  // Qwen4 has no 'medium' (its template raises); 'low' keeps the worker's reasoning bounded.
+  assert.equal(effortFor('ggml-org_Qwen4-35B-A3B-GGUF'), 'low');
   assert.equal(effortFor('unsloth_Qwen3.8-Flash-Next-GGUF'), 'medium');
   assert.equal(effortFor('unsloth_Qwen3.8-27B-GGUF'), 'medium');
   assert.equal(effortFor('Qwen_Qwen3-8B-GGUF'), null, 'a different family, must be untouched');

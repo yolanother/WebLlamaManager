@@ -26,7 +26,7 @@
 // catalogs omit incomplete Flash-Next weights while local inventory retains them.
 
 import express from 'express';
-import { reasoningEffortMatchNames } from './reasoning-effort-targets.js';
+import { reasoningEffortMatchNames, qwen4Effort } from './reasoning-effort-targets.js';
 import cors from 'cors';
 import { spawn, exec, execFile, execSync, execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, readdirSync, statSync, renameSync, rmdirSync, unlinkSync, realpathSync, readlinkSync } from 'fs';
@@ -200,7 +200,7 @@ import {
   selectQwen38FlashNextWeights,
   qwen38FlashNextCatalogEntryAvailable,
   qwen38FlashNextPresetSection,
-  qwen36WorkerPresetSection,
+  qwen4WorkerPresetSection,
   podcastQwen38PresetSection,
   globalContextPresetSection,
   resolvePinDevice,
@@ -218,7 +218,7 @@ import {
   duoStepBody,
   duoStepFailure,
 } from './duo-chain.js';
-import { DUO_PLANNER_ID, DUO_WORKER_ID } from './duo-exclusive.js';
+import { DUO_PLANNER_ID, DUO_WORKER_ID, DUO_WORKER_FILE } from './duo-exclusive.js';
 import { loopingTextReason } from './degenerate-output.js';
 import { createDs4Supervisor, createEngineSupervisor } from './ds4-supervisor.js';
 import {
@@ -8417,7 +8417,7 @@ async function ensureModelServed(modelName, { requireKnownSize = false } = {}) {
  */
 function duoWeightPaths() {
   const plannerPath = selectQwen38FlashNextWeights({ modelsDir: MODELS_DIR, fileExists: existsSync });
-  const workerPath = join(MODELS_DIR, DUO_WORKER_ID, 'Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf');
+  const workerPath = join(MODELS_DIR, DUO_WORKER_ID, DUO_WORKER_FILE);
   return {
     plannerPath,
     workerPath,
@@ -8556,8 +8556,8 @@ function writeModelsPresetFile(contextSize = (config.contextSize || 8192), { rpc
     const qwenDir = join(MODELS_DIR, 'unsloth_Qwen3.8-27B-GGUF');
     const qwenDraftPath = join(qwenDir, 'mtp-Qwen3.8-27B-Q4_0.gguf');
     const museDraftPath = join(MODELS_DIR, 'unsloth_Muse-Glimmer-30B-GGUF', 'dflash-kquant.gguf');
-    // Duo mode: the Qwen3.8-Flash-Next planner and its Qwen3.6-35B-A3B worker.
-    // Require a complete planner shard set and the worker's file, so an absent or
+    // Duo mode: the Qwen3.8-Flash-Next planner and its Qwen4-35B-A3B worker.
+    // Require a complete planner shard set and the worker's first shard, so an absent or
     // incomplete model simply contributes no section.
     const duoWeights = duoWeightPaths();
     const sections = [
@@ -8574,9 +8574,10 @@ function writeModelsPresetFile(contextSize = (config.contextSize || 8192), { rpc
         threads: profile.threads,
         contextSize,
       }),
-      qwen36WorkerPresetSection({
+      qwen4WorkerPresetSection({
         modelsDir: MODELS_DIR,
         weightsExist: duoWeights.workerExists,
+        weightsPath: duoWeights.workerPath,
         threads: profile.threads,
         contextSize,
       }),
@@ -13734,18 +13735,24 @@ async function unloadOtherModels(keepModel) {
 
 // Inject reasoning_effort into chat_template_kwargs if configured
 function injectReasoningEffort(body) {
+  // Every effort that reaches chat_template_kwargs goes through qwen4Effort: Qwen4's
+  // template raises on OpenAI's 'medium'/'minimal'/'none', whoever supplied them.
+  const targetNames = () => reasoningEffortMatchNames(body.model || '', resolveAliasRouting);
+
   // 1. Top-level reasoning_effort (OpenAI format) → move to chat_template_kwargs
   if (body.reasoning_effort) {
-    const effort = body.reasoning_effort;
+    const effort = qwen4Effort(body.reasoning_effort, targetNames());
     const result = { ...body };
     delete result.reasoning_effort;
     result.chat_template_kwargs = { ...result.chat_template_kwargs, reasoning_effort: effort };
     return result;
   }
 
-  // 2. Already set in chat_template_kwargs → don't touch
+  // 2. Already set in chat_template_kwargs → keep it (translated for Qwen4 only)
   if (body.chat_template_kwargs?.reasoning_effort) {
-    return body;
+    const given = body.chat_template_kwargs.reasoning_effort;
+    const effort = qwen4Effort(given, targetNames());
+    return effort === given ? body : { ...body, chat_template_kwargs: { ...body.chat_template_kwargs, reasoning_effort: effort } };
   }
 
   // 2b. The caller explicitly asked for NO thinking → honour it and inject nothing.
@@ -13790,7 +13797,7 @@ function injectReasoningEffort(body) {
   }
 
   if (effort) {
-    return { ...body, chat_template_kwargs: { ...body.chat_template_kwargs, reasoning_effort: effort } };
+    return { ...body, chat_template_kwargs: { ...body.chat_template_kwargs, reasoning_effort: qwen4Effort(effort, names) } };
   }
 
   return body;

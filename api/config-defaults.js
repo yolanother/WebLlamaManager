@@ -49,6 +49,8 @@ export const DEFAULT_MODEL_REASONING_EFFORT = Object.freeze({
   // metacharacters, so the '.' in 'qwen3.8' is a WILDCARD -- '*qwen3.8*' also matches
   // 'Qwen3-8B', an unrelated model. Naming the size keeps each pattern to its own family.
   '*qwen3.6-35b*': 'medium',
+  // Qwen4's template has no 'medium' (it raises); 'low' keeps the duo worker bounded.
+  '*qwen4-35b*': 'low',
   '*qwen3.8-flash-next*': 'medium',
   '*qwen3.8-27b*': 'medium',
 });

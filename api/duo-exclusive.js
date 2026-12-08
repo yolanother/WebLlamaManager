@@ -1,14 +1,15 @@
 // Llama Manager — "exclusive duo mode" decision helpers (two-model budget + mutual eviction with ds4).
 // Copyright (c) Llama Manager project. See the LICENSE file in the repo root.
 //
-// Duo mode runs a Qwen3.8-Flash-Next planner (81.96 GB) beside a Qwen3.6-35B-A3B worker
-// (22.36 GB) and keeps BOTH resident, so a plan -> execute -> review handoff costs a
+// Duo mode runs a Qwen3.8-Flash-Next planner (81.96 GB) beside a Qwen4-35B-A3B worker
+// (32.9 GB on disk; ~21 GB of weights in GPU memory plus its ~12 GiB n-gram table kept
+// resident) and keeps BOTH resident, so a plan -> execute -> review handoff costs a
 // request rather than a model reload. That is the whole point of the mode: the technique
 // it reproduces pays roughly 25 s per handoff precisely because its author cannot hold
 // the pair in memory at once.
 //
 // The consequence is that duo is exclusive in the same way ds4 is, and for the same
-// reason: ~104 GB of weights plus KV on a 124 GB box leaves no room for anything else.
+// reason: ~115 GB of weights plus KV on a 124 GB box leaves no room for anything else.
 // Duo and ds4 are therefore peers that evict each other — selecting duo stops ds4,
 // selecting ds4 stops duo — and neither is privileged over the other.
 //
@@ -28,8 +29,15 @@ export const DUO_EXCLUSIVE_ERROR = 'exclusive_duo_mode';
 /** Model directory id of the planner/reviewer half — the slow one that thinks. */
 export const DUO_PLANNER_ID = 'unsloth_Qwen3.8-Flash-Next-GGUF';
 
-/** Model directory id of the worker half — the fast one that follows exact steps. */
-export const DUO_WORKER_ID = 'unsloth_Qwen3.6-35B-A3B-GGUF';
+/**
+ * Model directory id of the worker half — the fast one that follows exact steps.
+ * Qwen4-35B-A3B since 2026-12-07 (operator decision, epic T32f4a7a4c381f); it replaced
+ * Qwen3.6-35B-A3B, which stays installed as an ordinary router model.
+ */
+export const DUO_WORKER_ID = 'ggml-org_Qwen4-35B-A3B-GGUF';
+
+/** The worker's first GGUF shard inside {@link DUO_WORKER_ID}; llama.cpp finds the rest. */
+export const DUO_WORKER_FILE = 'Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf';
 
 /**
  * The model ids duo serves locally. Both halves stay resident, so both are "ours".

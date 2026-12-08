@@ -26,6 +26,7 @@
 import { recoverJsonObject } from './json-recovery.js';
 import { DUO_PLANNER_ID, DUO_WORKER_ID } from './duo-exclusive.js';
 import { degenerateOutputReason } from './degenerate-output.js';
+import { qwen4Effort } from './reasoning-effort-targets.js';
 
 /**
  * The selectable model id for the whole chain. Appears in the model list beside the two
@@ -644,8 +645,25 @@ export function duoStepBody(model, messages, maxTokens, callerControls = null) {
     // duo's default keeps the model from thinking forever (see DUO_REASONING_EFFORT), but
     // the caller's kwargs are spread AFTER it and therefore win. An explicit
     // enable_thinking:false used to be replaced outright by this object; now it survives.
-    chat_template_kwargs: { reasoning_effort: DUO_REASONING_EFFORT, ...(callerKwargs || {}) },
+    chat_template_kwargs: qwen4StepKwargs(model, { reasoning_effort: DUO_REASONING_EFFORT, ...(callerKwargs || {}) }),
   };
+}
+
+/**
+ * Put a step's kwargs on Qwen4's effort scale when Qwen4 serves the step.
+ *
+ * Steps go straight to the engine port, past the proxy's reasoning-effort translation, and
+ * Qwen4's template RAISES on 'medium' and on enable_thinking:false paired with any effort
+ * but 'off'. Other models' kwargs are returned untouched.
+ *
+ * @param {string} model The step's model id.
+ * @param {object} kwargs Merged chat_template_kwargs (duo default, then caller).
+ * @returns {object} kwargs safe for that model's template.
+ */
+function qwen4StepKwargs(model, kwargs) {
+  if (!/qwen4-35b/i.test(model)) return kwargs;
+  const effort = kwargs.enable_thinking === false ? 'off' : qwen4Effort(kwargs.reasoning_effort, [model]);
+  return { ...kwargs, reasoning_effort: effort };
 }
 
 /** Longest engine-response excerpt an error message will carry. */

@@ -41,3 +41,23 @@ export function reasoningEffortMatchNames(model, resolveRouting) {
   }
   return names;
 }
+
+/** OpenAI effort names Qwen4 lacks, mapped onto the levels its template accepts. */
+const QWEN4_EFFORT = Object.freeze({ medium: 'high', minimal: 'off', none: 'off' });
+
+/**
+ * Translate an effort level for a request that Qwen4 will serve.
+ *
+ * Qwen4's chat template accepts only xhigh/high/low/off and RAISES on anything else, so
+ * the OpenAI values clients send by default would turn into a template error. 'medium'
+ * becomes 'high' (Qwen4's own default, as 'medium' is OpenAI's); 'minimal'/'none' become
+ * 'off'. Requests for any other family pass through unchanged.
+ *
+ * @param {string} effort Effort level about to be sent in chat_template_kwargs.
+ * @param {string[]} names The request's concrete model names, from {@link reasoningEffortMatchNames}.
+ * @returns {string} The level to send.
+ */
+export function qwen4Effort(effort, names) {
+  if (!names.some((n) => /qwen4-35b/i.test(n))) return effort;
+  return QWEN4_EFFORT[effort] ?? effort;
+}

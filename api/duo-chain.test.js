@@ -839,3 +839,14 @@ test('duoStepControls: tolerates null controls', () => {
   assert.equal(duoStepControls(undefined, 'review'), undefined);
 });
 
+
+// Duo steps go straight to the engine port, past injectReasoningEffort, so the worker step
+// must already carry an effort Qwen4's template accepts (xhigh/high/low/off; it RAISES on
+// 'medium' and on enable_thinking:false paired with any effort but 'off').
+test('duoStepBody speaks Qwen4\'s effort scale to the Qwen4 worker', () => {
+  assert.equal(duoStepBody(DUO_WORKER_ID, [], 100).chat_template_kwargs.reasoning_effort, 'high');
+  const off = duoStepBody(DUO_WORKER_ID, [], 100, { chat_template_kwargs: { enable_thinking: false } });
+  assert.equal(off.chat_template_kwargs.reasoning_effort, 'off', 'thinking off must not conflict');
+  assert.equal(duoStepBody(DUO_PLANNER_ID, [], 100).chat_template_kwargs.reasoning_effort, DUO_REASONING_EFFORT,
+    'the planner keeps duo\'s default');
+});

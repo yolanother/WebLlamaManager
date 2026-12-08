@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import * as engines from './engines.js';
 import { duoChainModelEntry } from './duo-chain.js';
-import { DUO_PLANNER_ID, DUO_WORKER_ID } from './duo-exclusive.js';
+import { DUO_PLANNER_ID, DUO_WORKER_ID, DUO_WORKER_FILE } from './duo-exclusive.js';
 import { modelDirectoryKey, normalizeModelKey } from './model-identity.js';
 
 const source = readFileSync(new URL('./server.js', import.meta.url), 'utf8');
@@ -43,7 +43,7 @@ const legacy = [1, 2, 3].map(part => `${DUO_PLANNER_ID}/Qwen3.8-Flash-Next-UD-IQ
 async function catalogFor(t, files, routerRows) {
   const modelsDir = mkdtempSync(join(tmpdir(), 'llama-flash-catalog-'));
   t.after(() => rmSync(modelsDir, { recursive: true, force: true }));
-  for (const file of [...files, otherId, `${DUO_WORKER_ID}/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf`]) {
+  for (const file of [...files, otherId, `${DUO_WORKER_ID}/${DUO_WORKER_FILE}`]) {
     const path = join(modelsDir, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, 'GGUF');
@@ -55,6 +55,7 @@ async function catalogFor(t, files, routerRows) {
     AbortSignal,
     DUO_PLANNER_ID,
     DUO_WORKER_ID,
+    DUO_WORKER_FILE,
     MODELS_DIR: modelsDir,
     LLAMA_PORT: 8080,
     RUNTIME_ENV: {},

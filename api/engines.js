@@ -597,59 +597,70 @@ export function resolveQwen38Context(contextSize) {
 }
 
 /**
- * Build the models-preset section for the Qwen3.6-35B-A3B worker — the fast half of
- * duo mode, which executes the planner's steps at roughly three times its speed.
+ * Build the models-preset section for the Qwen4-35B-A3B worker — the fast half of duo
+ * mode, which executes the planner's steps. It replaced Qwen3.6-35B-A3B on 2026-12-07
+ * (operator decision, epic T32f4a7a4c381f).
  *
- * It needs far less special handling than the planner: it is a conventional MoE that
- * fits comfortably. The one thing it must not inherit is a logical-core thread count,
- * which is why the profile's physical figure is passed explicitly.
+ * Like the planner it is arch `qwen4exp` and carries a per-layer n-gram table (20B rows,
+ * ~12 GiB at IQ4_NL). Unlike the planner it keeps that table RESIDENT (`lazy-mode off`;
+ * the engine's `auto` would turn lazy on for any tensor over 4 GiB). Measured on
+ * drakemore's Strix Halo iGPU with b13057: lazy reads save ~11.5 GiB but hold aggregate
+ * decode at ~41 tok/s for 1, 2 and 4 concurrent streams, against 43 / 119 tok/s at 1 / 4
+ * resident — and a second lazily-read table would compete with the planner's 51B one for
+ * page cache, which is what made lazy throughput unstable between runs. Duo's budget
+ * absorbs the difference: with the Qwen3.6 worker the pair left 76 GB available, and this
+ * worker costs ~4 GB more net (+11.5 GiB table, −6 GiB of KV at the duo window).
+ *
+ * The weights are sharded, so the caller names the first shard; llama.cpp resolves the
+ * rest. Threads come from the hardware profile's PHYSICAL core count.
  *
  * No filesystem access; the caller owns the weights-existence check.
  *
- * @param {{modelsDir:string, weightsExist:boolean, threads:number, contextSize?:number}} params Model root,
- *   caller-verified weight availability, physical core count, and requested serving
- *   context capped at the trained maximum (full-window default when omitted).
- * @returns {{name:string, options:Object<string,string>}|null} Section descriptor, or null.
+ * @param {{modelsDir:string, weightsExist:boolean, weightsPath?:string, threads:number,
+ *   contextSize?:number}} params Model root, caller-verified weight availability, optional
+ *   first-shard path (omitted: the router's own discovery picks the file), physical core
+ *   count, and requested serving context capped at the duo window (default when omitted).
+ * @returns {{name:string, options:Object<string,string>}|null} Section descriptor, or null
+ *   when the weights are absent.
  */
-export function qwen36WorkerPresetSection({ modelsDir, weightsExist, threads, contextSize } = {}) {
+export function qwen4WorkerPresetSection({ modelsDir, weightsExist, weightsPath, threads, contextSize } = {}) {
   if (!weightsExist) return null;
   return {
-    name: 'unsloth_Qwen3.6-35B-A3B-GGUF',
+    name: 'ggml-org_Qwen4-35B-A3B-GGUF',
     options: {
+      ...(weightsPath ? { 'model': weightsPath } : {}),
+      'lazy-mode': 'off',
       'threads': String(threads),
       // duo is planner -> worker -> reviewer, so the chain's usable window is
       // min(planner, worker). Raising only the planner (e0683b4) raised nothing a caller
       // could use: a 93,401-token request still failed here with the engine's own
       // "request (98827 tokens) exceeds the available context size (65536 tokens)".
-      'ctx-size': String(resolveQwen36Context(contextSize)),
+      'ctx-size': String(resolveQwen4WorkerContext(contextSize)),
     },
   };
 }
 
 /**
- * The context window the Qwen3.6-35B-A3B worker was trained for, from its GGUF metadata
- * (`qwen35moe.context_length`) -- the same window as the planner's.
+ * The worker's serving window: the planner's trained 262144, which bounds the whole chain.
  *
- * Memory measured on drakemore with both duo models resident before adopting it: planner
- * 55.5 GB RSS at 262144, worker 2.0 GB (Q4_K_XL, mmap keeps resident low), 76 GB available.
- * The worker's 40 layers and 2 KV heads cost roughly 11 GB of KV at the full window.
+ * Qwen4-35B-A3B's own GGUF declares 1,048,576, but duo can never use more than the planner
+ * offers, and the extra window would only spend ~15 GiB of KV (20 KiB/token) for nothing.
  * @type {number}
  */
-export const QWEN36_WORKER_CONTEXT = 262144;
+export const QWEN4_WORKER_CONTEXT = 262144;
 
 /**
- * Resolve the worker's context, clamped to what the model can actually do.
+ * Resolve the worker's context, clamped to the duo window.
  *
  * Same contract as {@link resolveQwen38Context}: a smaller box may ask for less, nothing may
- * ask for more, because exceeding the trained window degrades output quality silently
- * instead of failing.
+ * ask for more, because a worker window past the planner's buys nothing the chain can use.
  *
  * @param {*} contextSize Requested size, or anything at all.
- * @returns {number} A positive integer no greater than {@link QWEN36_WORKER_CONTEXT}.
+ * @returns {number} A positive integer no greater than {@link QWEN4_WORKER_CONTEXT}.
  */
-export function resolveQwen36Context(contextSize) {
-  if (!Number.isSafeInteger(contextSize) || contextSize <= 0) return QWEN36_WORKER_CONTEXT;
-  return Math.min(contextSize, QWEN36_WORKER_CONTEXT);
+export function resolveQwen4WorkerContext(contextSize) {
+  if (!Number.isSafeInteger(contextSize) || contextSize <= 0) return QWEN4_WORKER_CONTEXT;
+  return Math.min(contextSize, QWEN4_WORKER_CONTEXT);
 }
 
 /** Flags the manager owns for strata; a preset may not set them. */

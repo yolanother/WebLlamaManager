@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reasoningEffortMatchNames } from './reasoning-effort-targets.js';
+import { reasoningEffortMatchNames, qwen4Effort } from './reasoning-effort-targets.js';
 import { modelPatternMatches } from './config-defaults.js';
 
 /** The real Frostburn shape: `default-big` fronting the 35B, warm locally and on drakemore. */
@@ -63,4 +63,16 @@ test('malformed candidates are ignored rather than thrown on', () => {
     candidates: [null, {}, { model: '' }, { model: 'real-model' }],
   }));
   assert.deepEqual(names, ['a', 'real-model']);
+});
+
+// Qwen4's chat template RAISES on any effort outside xhigh/high/low/off, so the OpenAI
+// values clients send by default ('medium', 'minimal', 'none') would turn a request
+// routed to Qwen4 into a template error. Measured against b13057's Qwen4-35B-A3B.jinja.
+test('qwen4Effort maps OpenAI efforts onto Qwen4\'s scale only when Qwen4 serves the request', () => {
+  const q4 = ['default-small', 'ggml-org_Qwen4-35B-A3B-GGUF'];
+  assert.equal(qwen4Effort('medium', q4), 'high', "Qwen4's own default level");
+  assert.equal(qwen4Effort('minimal', q4), 'off');
+  assert.equal(qwen4Effort('none', q4), 'off');
+  for (const native of ['xhigh', 'high', 'low', 'off']) assert.equal(qwen4Effort(native, q4), native);
+  assert.equal(qwen4Effort('medium', ['unsloth_Qwen3.6-35B-A3B-GGUF']), 'medium', 'other families untouched');
 });

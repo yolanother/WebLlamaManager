@@ -7,6 +7,7 @@ import {
   DUO_EXCLUSIVE_ERROR,
   DUO_PLANNER_ID,
   DUO_WORKER_ID,
+  DUO_WORKER_FILE,
   duoModelIds,
   duoBudgetBytes,
   duoRequestTarget,
@@ -102,4 +103,11 @@ test('selecting what is already active evicts nothing', () => {
 
 test('exposes a stable error code for the 503 body', () => {
   assert.equal(DUO_EXCLUSIVE_ERROR, 'exclusive_duo_mode');
+});
+
+// Operator decision 2026-12-07 (epic T32f4a7a4c381f): Qwen4-35B-A3B replaces
+// Qwen3.6-35B-A3B as the worker. Its GGUF is sharded, so the router is pointed at shard 1.
+test('the duo worker is Qwen4-35B-A3B, loaded from its first shard', () => {
+  assert.equal(DUO_WORKER_ID, 'ggml-org_Qwen4-35B-A3B-GGUF');
+  assert.equal(DUO_WORKER_FILE, 'Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf');
 });

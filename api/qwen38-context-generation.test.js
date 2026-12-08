@@ -61,7 +61,7 @@ for (const size of [16384, 32768, 65536]) {
   test(`generated Flash route honors explicit ${size} context and keeps podcast bounded`, t => {
     const sections = sectionsFor(t, 65536, size);
     assert.equal(sections.get(plannerId)['ctx-size'], String(size));
-    assert.equal(sections.get('unsloth_Qwen3.6-35B-A3B-GGUF')['ctx-size'], String(size));
+    assert.equal(sections.get('ggml-org_Qwen4-35B-A3B-GGUF')['ctx-size'], String(size));
     assert.equal(sections.get('*')['ctx-size'], String(size));
     assert.equal(sections.get('podcast-qwen3.8-16k')['ctx-size'], '16384');
     assert.equal(sections.get(plannerId).model, firstShard);
