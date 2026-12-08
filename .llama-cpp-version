@@ -10,4 +10,4 @@
 # must re-validate Qwen3-8B text, Gemma-4 vision+MTP, and Muse Glimmer+mmproj
 # before the service is switched to the custom binary.
 LLAMA_CPP_REPO=https://github.com/ggerganov/llama.cpp.git
-LLAMA_CPP_REF=b96806d96061049a5b574269b049bf6241d63d46
+LLAMA_CPP_REF=05446fd8bd13905421743c10e7311f5915ca9501
