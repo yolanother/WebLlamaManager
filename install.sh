@@ -140,7 +140,7 @@ HF_TOKEN="${HF_TOKEN:-}"
 DISTROBOX_CONTAINER="${DISTROBOX_CONTAINER:-llama-rocm-7.2.4}"
 # A custom build (scripts/build-llama-cpp.sh installs to ~/.local/bin) wins over the
 # toolbox's prebuilt binary when present: it is pinned via .llama-cpp-version to a
-# newer upstream than the toolbox ships (b10752 for Muse Glimmer 30B support).
+# newer upstream than the toolbox ships (b13057 for Qwen4; b10752 for Muse Glimmer 30B).
 if [ -z "${LLAMA_SERVER_BIN:-}" ] && [ -x "$HOME/.local/bin/llama-server" ]; then
   LLAMA_SERVER_BIN="$HOME/.local/bin/llama-server"
 fi

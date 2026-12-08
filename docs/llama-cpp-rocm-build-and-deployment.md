@@ -7,7 +7,7 @@ This is the missing-from-`install.sh` half of the stack: `install.sh` installs t
 
 > **TL;DR (current setup):** the engine runs inside the **ROCm 7.2.4** distrobox
 > toolbox `llama-rocm-7.2.4`. Since 2026-09-01 the manager runs a **custom build,
-> `~/.local/bin/llama-server` (b10752)**, compiled inside that toolbox by
+> `~/.local/bin/llama-server` (b13057 since 2026-12-07, for Qwen4)**, compiled inside that toolbox by
 > `scripts/build-llama-cpp.sh` from the commit pinned in `.llama-cpp-version` — the
 > toolbox's own prebuilt `/usr/local/bin/llama-server` is v9820, too old for Muse
 > Glimmer 30B (support landed in b10353). `install.sh` prefers the custom binary
@@ -35,7 +35,7 @@ The manager spawns the engine via `start-llama.sh` → enters the
   shares `$HOME`, so the host `~/.local/bin` and `~/llama.cpp` are visible inside it.
 - **Toolbox can build:** the 7.2.4 image ships a working **prebuilt
   `/usr/local/bin/llama-server` (v9820)** AND a usable HIP toolchain (GNU 15.3 +
-  `/opt/rocm*/llvm/bin/clang++`) — `scripts/build-llama-cpp.sh` compiles b10752 inside
+  `/opt/rocm*/llvm/bin/clang++`) — `scripts/build-llama-cpp.sh` compiles the pinned tag inside
   it in ~25 minutes. The prebuilt binary is the fallback when no custom build exists.
 - **Kernel note:** the toolbox README suggests kernel 6.18.4+, but the prebuilt binary
   detects and drives the GPU fine on **kernel 6.17** here
@@ -172,7 +172,9 @@ See the `deploy-llama-manager` skill for verification (PID changed, `/api/v1/mod
 The manager currently runs a custom build because new model architectures land
 upstream faster than the toolbox image is refreshed: **Muse Glimmer 30B** needs
 llama.cpp ≥ b10353 (merged 2026-08-10) and the toolbox's prebuilt binary is v9820, so
-`.llama-cpp-version` pins upstream tag **b10752** and the manager runs the build.
+`.llama-cpp-version` pinned upstream tag b10752; since 2026-12-07 it pins **b13057**
+(`05446fd8bd`), the first tag with Qwen4 (`qwen4exp`, upstream #33626), which the duo
+worker needs. It is built with `-DGGML_RPC=ON`.
 
 The build script **auto-detects the ROCm directory and HIP compiler**, so it works
 across toolbox versions (it no longer hard-codes `/opt/rocm-7.0/...`), and it keeps
@@ -198,7 +200,8 @@ output on this GPU path. Every bump must pass, on a spare port, by hand, BEFORE
    (expect ~2 minutes to load; the `special_eot_id is not in special_eog_ids` warning
    is benign).
 
-b10752 passed all three on 2026-09-01. When running an engine by hand inside the
+b10752 passed all three on 2026-09-01; b13057 passed all three on 2026-12-07 (Qwen3-8B
+decoded faster: 21.4 vs 18.2 tok/s). When running an engine by hand inside the
 toolbox, kill it by port (`pkill -f "[l]lama-server -m .* --port <port>"`) — killing
 the `distrobox enter` wrapper leaves the inner `llama-server` alive.
 
@@ -232,11 +235,14 @@ is self-contained.)
 - `container-start.sh` — execs `LLAMA_SERVER_BIN` inside `DISTROBOX_CONTAINER` in router mode.
 - `install.sh` — defaults `DISTROBOX_CONTAINER=llama-rocm-7.2.4`; `LLAMA_SERVER_BIN` prefers `~/.local/bin/llama-server` when it exists, else `/usr/local/bin/llama-server`.
 - `scripts/build-llama-cpp.sh` — builds the pinned commit (the current engine).
-- `.llama-cpp-version` — the pinned commit (b10752 as of 2026-09-01).
+- `.llama-cpp-version` — the pinned commit (b13057 as of 2026-12-07). On Frostburn that
+  build lives in the `~/llama.cpp-qwen4` checkout (`LLAMA_CPP_DIR`), so the installed
+  binary's RUNPATH is `~/llama.cpp-qwen4/build/bin`: keep that directory. The previous
+  engine is kept as `~/.local/bin/llama-server.b10752-rpc` for rollback.
 - [`llama-cpp-cuda-rpc-build-and-deployment.md`](llama-cpp-cuda-rpc-build-and-deployment.md)
   — the NVIDIA half. This ROCm engine borrows a discrete NVIDIA card by attaching to a
   separate CUDA-built `ggml-rpc-server` with `--rpc`, which requires it to be built with
-  `-DGGML_RPC=ON`. The b10752 engine was NOT, so it must be rebuilt for that path.
+  `-DGGML_RPC=ON`. The first b10752 engine was NOT; the b10752-rpc rebuild and b13057 are.
 - Skills: `build-llama-cpp` (custom build/update the engine), `deploy-llama-manager`
   (deploy/restart), `system-health-monitor` (don't compile while the box is redlining).
 - [`strix-halo-gpu-stability.md`](strix-halo-gpu-stability.md) — the two distinct

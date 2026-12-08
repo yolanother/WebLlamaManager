@@ -12,7 +12,7 @@ The manager's router runs llama.cpp `llama-server` on the iGPU. Full context:
 
 The engine runs inside the **ROCm 7.2.4** distrobox toolbox `llama-rocm-7.2.4`
 (image `docker.io/kyuz0/amd-strix-halo-toolboxes:rocm-7.2.4`). The manager runs the
-**custom build `~/.local/bin/llama-server` (b10752)**, pinned in `.llama-cpp-version`
+**custom build `~/.local/bin/llama-server` (b13057, since 2026-12-07)**, pinned in `.llama-cpp-version`
 and compiled by `scripts/build-llama-cpp.sh` INSIDE that toolbox (it has a working
 toolchain; the old "runtime-only, cannot build" note was wrong). The toolbox's own
 prebuilt `/usr/local/bin/llama-server` (v9820) is the fallback `install.sh` uses when

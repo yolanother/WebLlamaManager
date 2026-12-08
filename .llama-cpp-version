@@ -9,5 +9,8 @@
 # question-mark-only Qwen3-8B output on the Frostburn GPU path, so every bump
 # must re-validate Qwen3-8B text, Gemma-4 vision+MTP, and Muse Glimmer+mmproj
 # before the service is switched to the custom binary.
+#
+# 2026-12-07: bumped to upstream tag b13057 for Qwen4-35B-A3B (arch qwen4exp,
+# upstream 74e7f4465 / #33626), the duo worker. Passed all three gate models.
 LLAMA_CPP_REPO=https://github.com/ggerganov/llama.cpp.git
 LLAMA_CPP_REF=05446fd8bd13905421743c10e7311f5915ca9501

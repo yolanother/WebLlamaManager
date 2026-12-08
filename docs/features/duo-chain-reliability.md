@@ -190,7 +190,8 @@ Prefill and generation barely move; only the waiting changes. **The engine runs
 `--parallel 1` — one slot, no interleaving — so a small request blocks for the entire
 duration of any large request already running.**
 
-duo's chain is plan (Flash-Next) -> execute (Qwen3.6-35B) -> review (Flash-Next). The review
+duo's chain is plan (Flash-Next) -> execute (Qwen3.6-35B; Qwen4-35B-A3B since 2026-12-07, see
+[the Qwen4 benchmark](../Benchmarks/Qwen4-35B-A3B.md)) -> review (Flash-Next). The review
 step is small and lands last on Flash-Next, so it waits for anything else using that model —
 including the production podcast pipeline, which uses exactly that model. A competitor
 longer than 60 minutes pushes the waiting step past the 3600s proxy read timeout and the
