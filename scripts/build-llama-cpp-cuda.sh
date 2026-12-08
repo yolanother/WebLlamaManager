@@ -73,7 +73,7 @@ echo "  jobs:      $JOBS   clean: $LLAMA_CUDA_CLEAN"
 echo
 
 # ---- 1. Manage the pinned checkout (host side) -------------------------------
-if [ ! -d "$LLAMA_CPP_DIR/.git" ]; then
+if [ ! -e "$LLAMA_CPP_DIR/.git" ]; then  # -e: a git worktree has a .git FILE
   echo "[1/4] Cloning llama.cpp -> $LLAMA_CPP_DIR"
   git clone "$LLAMA_CPP_REPO" "$LLAMA_CPP_DIR"
 else
