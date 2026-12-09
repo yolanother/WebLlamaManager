@@ -7,6 +7,8 @@
 // substring with the family it resolves to, so matching only the requested name silently
 // skipped the bound for every alias-based caller. This module answers the one question
 // that fixes it: which concrete model names does this request actually stand for?
+// It also translates efforts for Qwen4, whose chat template raises on OpenAI's levels
+// and on effort 'off' while thinking is still enabled.
 
 /**
  * Every model name a reasoning-effort pattern should be tested against.
@@ -60,4 +62,22 @@ const QWEN4_EFFORT = Object.freeze({ medium: 'high', minimal: 'off', none: 'off'
 export function qwen4Effort(effort, names) {
   if (!names.some((n) => /qwen4-35b/i.test(n))) return effort;
   return QWEN4_EFFORT[effort] ?? effort;
+}
+
+/**
+ * Add `enable_thinking: false` to Qwen4 template kwargs whose effort is 'off'.
+ *
+ * Qwen4's template defaults enable_thinking to true and RAISES ("Conflicting thinking
+ * settings") when it sees effort 'off' with thinking on, so a plain OpenAI request with
+ * reasoning_effort 'off' / 'none' / 'minimal' was an HTTP 500. A caller that set
+ * enable_thinking itself keeps its choice.
+ *
+ * @param {Object|undefined} kwargs chat_template_kwargs about to be sent.
+ * @param {string[]} names The request's concrete model names, from {@link reasoningEffortMatchNames}.
+ * @returns {Object|undefined} The kwargs to send (the same object when nothing changes).
+ */
+export function qwen4ThinkingKwargs(kwargs, names) {
+  if (kwargs?.reasoning_effort !== 'off' || kwargs.enable_thinking !== undefined) return kwargs;
+  if (!names.some((n) => /qwen4-35b/i.test(n))) return kwargs;
+  return { ...kwargs, enable_thinking: false };
 }

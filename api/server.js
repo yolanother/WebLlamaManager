@@ -26,7 +26,7 @@
 // catalogs omit incomplete Flash-Next weights while local inventory retains them.
 
 import express from 'express';
-import { reasoningEffortMatchNames, qwen4Effort } from './reasoning-effort-targets.js';
+import { reasoningEffortMatchNames, qwen4Effort, qwen4ThinkingKwargs } from './reasoning-effort-targets.js';
 import cors from 'cors';
 import { spawn, exec, execFile, execSync, execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, readdirSync, statSync, renameSync, rmdirSync, unlinkSync, realpathSync, readlinkSync } from 'fs';
@@ -13733,8 +13733,22 @@ async function unloadOtherModels(keepModel) {
   }
 }
 
-// Inject reasoning_effort into chat_template_kwargs if configured
+/**
+ * Inject reasoning_effort into chat_template_kwargs if configured, then make an effort of
+ * 'off' safe for Qwen4, whose template raises unless enable_thinking is false as well.
+ *
+ * @param {Object} body Chat request body.
+ * @returns {Object} The body to proxy.
+ */
 function injectReasoningEffort(body) {
+  const result = injectReasoningEffortLevel(body);
+  if (result.chat_template_kwargs?.reasoning_effort !== 'off') return result;
+  const kwargs = qwen4ThinkingKwargs(result.chat_template_kwargs, reasoningEffortMatchNames(result.model || '', resolveAliasRouting));
+  return kwargs === result.chat_template_kwargs ? result : { ...result, chat_template_kwargs: kwargs };
+}
+
+// Inject reasoning_effort into chat_template_kwargs if configured
+function injectReasoningEffortLevel(body) {
   // Every effort that reaches chat_template_kwargs goes through qwen4Effort: Qwen4's
   // template raises on OpenAI's 'medium'/'minimal'/'none', whoever supplied them.
   const targetNames = () => reasoningEffortMatchNames(body.model || '', resolveAliasRouting);

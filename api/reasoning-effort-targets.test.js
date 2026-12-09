@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reasoningEffortMatchNames, qwen4Effort } from './reasoning-effort-targets.js';
+import { reasoningEffortMatchNames, qwen4Effort, qwen4ThinkingKwargs } from './reasoning-effort-targets.js';
 import { modelPatternMatches } from './config-defaults.js';
 
 /** The real Frostburn shape: `default-big` fronting the 35B, warm locally and on drakemore. */
@@ -75,4 +75,15 @@ test('qwen4Effort maps OpenAI efforts onto Qwen4\'s scale only when Qwen4 serves
   assert.equal(qwen4Effort('none', q4), 'off');
   for (const native of ['xhigh', 'high', 'low', 'off']) assert.equal(qwen4Effort(native, q4), native);
   assert.equal(qwen4Effort('medium', ['unsloth_Qwen3.6-35B-A3B-GGUF']), 'medium', 'other families untouched');
+});
+
+test('qwen4ThinkingKwargs turns thinking off with effort off, because Qwen4 raises on the mix', () => {
+  const q4 = ['default-medium', 'ggml-org_Qwen4-35B-A3B-GGUF'];
+  assert.deepEqual(qwen4ThinkingKwargs({ reasoning_effort: 'off' }, q4), { reasoning_effort: 'off', enable_thinking: false });
+  assert.deepEqual(qwen4ThinkingKwargs({ reasoning_effort: 'high' }, q4), { reasoning_effort: 'high' }, 'other levels untouched');
+  assert.deepEqual(qwen4ThinkingKwargs({ reasoning_effort: 'off', enable_thinking: true }, q4),
+    { reasoning_effort: 'off', enable_thinking: true }, "a caller's explicit choice is not overridden");
+  assert.deepEqual(qwen4ThinkingKwargs({ reasoning_effort: 'off' }, ['unsloth_Qwen3.6-35B-A3B-GGUF']),
+    { reasoning_effort: 'off' }, 'other families untouched');
+  assert.equal(qwen4ThinkingKwargs(undefined, q4), undefined);
 });
