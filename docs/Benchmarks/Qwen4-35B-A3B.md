@@ -39,6 +39,10 @@ renamed after verification.
   translates `medium` to `high` and `minimal`/`none` to `off`
   (`api/reasoning-effort-targets.js`, `qwen4Effort`). Duo steps get the same
   translation in `api/duo-chain.js`.
+- The template also raises on effort `off` while `enable_thinking` is true, and
+  `enable_thinking` defaults to true. So the proxy adds `enable_thinking: false`
+  whenever a Qwen4 request's effort ends up `off` and the caller did not set
+  `enable_thinking` (`qwen4ThinkingKwargs`).
 
 ## Engine requirement
 
