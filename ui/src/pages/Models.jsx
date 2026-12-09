@@ -7,6 +7,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { API_BASE, formatBytes } from '../api.js';
+import { engineHealthy } from '../components/engineHealth.js';
 import '../styles/pages.css';
 
 /**
