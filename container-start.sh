@@ -28,7 +28,8 @@ set -euo pipefail
 # How the router loads model weights. This MUST stay overridable, because the router
 # merges its own CLI args on top of every per-model preset section, so any load-mode
 # flag set here silently overrides what an individual model asked for.
-#   none      -> --no-mmap. The long-standing default; preserved so nothing regresses.
+#   none      -> --load-mode none (no mmap). The long-standing default; engines >= b13057
+#                removed --no-mmap, and b10752 already accepts --load-mode.
 #   per-model -> emit NO global flag, letting each [model] section in --models-preset
 #                decide. Models without a section fall back to llama.cpp's own default
 #                (auto: mmap unless a device cannot). Required by duo mode, whose
@@ -162,7 +163,6 @@ CMD=(
 # --models-preset can choose its own; anything else is applied to every child.
 case "$LOAD_MODE" in
     per-model) ;;
-    none)      CMD+=(--no-mmap) ;;
     *)         CMD+=(--load-mode "$LOAD_MODE") ;;
 esac
 [ -n "$NO_WARMUP" ] && CMD+=(--no-warmup)

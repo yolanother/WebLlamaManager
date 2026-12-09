@@ -57,7 +57,7 @@ CMD_ARGS=(
   --host 0.0.0.0
   --port "$EMBED_PORT"
   -ngl "$EMBED_GPU_LAYERS"
-  --no-mmap
+  --load-mode none
 )
 [ "${EMBED_CTX:-0}" != "0" ] && CMD_ARGS+=(--ctx-size "$EMBED_CTX")
 

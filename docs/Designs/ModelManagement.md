@@ -164,7 +164,7 @@ POST /api/presets/:presetId/activate
 
 **`container-start.sh`** handles router mode:
 - Sets `LLAMA_CACHE=$MODELS_DIR` so HuggingFace downloads land in the models directory
-- Launches with `--models-dir`, `--models-max`, `--ctx-size`, `-ngl`, `--no-mmap`
+- Launches with `--models-dir`, `--models-max`, `--ctx-size`, `-ngl`, `--load-mode none` (by default; `LOAD_MODE` overrides it, and engines >= b13057 no longer accept `--no-mmap`)
 - Optionally adds `--no-warmup` and `--flash-attn`
 - Uses an argv array so model and slot-cache paths remain single literal values
 

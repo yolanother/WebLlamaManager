@@ -31,6 +31,9 @@ test_print_cmd() {
   assert_contains "passes ngl" "$out" "-ngl 99"
   assert_contains "host bind" "$out" "--host 0.0.0.0"
   assert_not_contains "no ctx when 0" "$out" "--ctx-size"
+  # b13057+ removed --no-mmap; --load-mode none is the same behaviour on old and new engines
+  assert_contains "disables mmap via --load-mode" "$out" "--load-mode none"
+  assert_not_contains "never passes removed --no-mmap" "$out" "--no-mmap"
 
   # ctx > 0 adds --ctx-size
   out="$(EMBED_MODEL=/m.gguf EMBED_PORT=5252 EMBED_CTX=2048 bash "$REPO_ROOT/start-embed.sh" --print-cmd 2>&1)"

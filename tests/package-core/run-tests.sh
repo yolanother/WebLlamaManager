@@ -21,6 +21,16 @@ assert_contains() {
   fi
 }
 
+assert_not_contains() {
+  local description="$1" haystack="$2" needle="$3"
+  if [[ "$haystack" == *"$needle"* ]]; then
+    printf '  FAIL %s (unexpected %q)\n' "$description" "$needle"
+    failures=$((failures + 1))
+  else
+    printf '  ok   %s\n' "$description"
+  fi
+}
+
 assert_eq() {
   local description="$1" expected="$2" actual="$3"
   if [[ "$actual" == "$expected" ]]; then
@@ -393,6 +403,8 @@ test_preset_launcher_preserves_adversarial_values_as_arguments() {
     bash "$REPO_ROOT/start-preset.sh" --print-cmd 2>&1)"
   assert_contains "source preset preserves configured container" "$source_output" "container=source-container"
   assert_contains "source preset preserves configured binary" "$source_output" "binary=/source/llama-server"
+  assert_contains "preset disables mmap via --load-mode" "$source_output" "arg=--load-mode"
+  assert_not_contains "preset never passes removed --no-mmap" "$source_output" "--no-mmap"
   if [ -e "$marker" ]; then
     printf '  FAIL preset configuration executed shell content\n'
     failures=$((failures + 1))
@@ -460,6 +472,8 @@ EOF
   assert_contains "router keeps slot path as one argument" "$output" "<$slot_dir>"
   assert_contains "router retains model limit" "$output" "<3>"
   assert_contains "router retains context" "$output" "<16384>"
+  assert_contains "router default load mode is --load-mode none" "$output" $'<--load-mode>\n<none>'
+  assert_not_contains "router never passes removed --no-mmap" "$output" "<--no-mmap>"
   if [ -e "$marker" ]; then
     printf '  FAIL router path executed shell content\n'
     failures=$((failures + 1))

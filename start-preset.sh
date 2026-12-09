@@ -51,7 +51,7 @@ CMD_ARGS=(
     --port "$PORT"
     -np 1
     -ngl 99
-    --no-mmap
+    --load-mode none
     --parallel 1
     --models-dir "$MODELS_DIR"
 )
