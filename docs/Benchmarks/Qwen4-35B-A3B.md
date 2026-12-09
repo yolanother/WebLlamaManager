@@ -96,6 +96,33 @@ Qwen4 under auto-fit. Pods held 4.2 GB of the card, so some experts went to the 
 | 4 | 85.4 |
 | 8 | 174.9 |
 
+### MTP speculative decoding, single stream (Frostburn iGPU, 2026-12-09)
+
+The router attaches `mtp-Qwen4-35B-A3B-Q8_0.gguf` as `--model-draft` on its own, so
+`default-medium` runs MTP with llama.cpp's default draft depth (`--spec-draft-n-max 3`).
+b13057 has no per-request override, so each setting below ran on its own standalone
+server (b13057 ROCm, `-c 8192`, the router's copy unloaded). Each figure is the mean of 3
+non-thinking requests of 512 tokens. "Code" is an LRU-cache task at temperature 0; "story"
+is creative prose at temperature 0.7.
+
+| Draft setting | Code tok/s | Code acceptance | Story tok/s | Story acceptance |
+|---|---:|---:|---:|---:|
+| MTP off (`--spec-type none`) | 40.5 | — | 41.2 | — |
+| n_max 2 | 70.7 | 0.86 | 47.9 | 0.40 |
+| **n_max 3 (router default)** | **79.2** | 0.81 | 44.8 | 0.30 |
+| n_max 4 | 76.5 | 0.74 | 39.7 | 0.25 |
+| n_max 3, p-min 0.5 | 74.1 | 0.83 | 42.8 | 0.44 |
+| n_max 4, p-min 0.75 | 73.8 | 0.89 | 40.7 (1 run) | 0.60 |
+
+- MTP roughly doubles decode on predictable text (code, structured output). On creative
+  sampling it adds only 10-16%.
+- The default depth of 3 is the best setting for code. Depth 2 is about 3 tok/s faster on
+  prose but 8 tok/s slower on code. A `--spec-draft-p-min` cutoff never helped.
+- So the "70+ tok/s" public reports for Strix Halo describe MTP on code-like output.
+  Without MTP this engine does about 41 tok/s.
+- The p-min 0.75 at depth 3 and p-min 0.9 at depth 6 runs did not finish: the router
+  reloaded Qwen4 for a live client, and the memory watchdog stopped the test server.
+
 ### Capability (scripts/model-compare-eval.mjs, 3 repeats, non-thinking)
 
 | Model | Score |
