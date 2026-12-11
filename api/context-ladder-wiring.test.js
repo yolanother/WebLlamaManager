@@ -49,7 +49,17 @@ test('a ladder step reloads only the changed child via the router preset re-read
 
 test('an operator alias naming a llama model swaps Strata out on demand; DS4 keeps the cautious rules', () => {
   const body = fn('ensureDs4ForModel');
-  assert.match(body, /swapOnDemand = activeExclusive\(\)\?\.type === ENGINE_TYPES\.STRATA && Boolean\(config\.aliases\?\.\[rawModel\]\)/);
+  // Own property only: a model named 'constructor' must not count as an alias and evict Strata.
+  assert.match(body, /swapOnDemand = activeExclusive\(\)\?\.type === ENGINE_TYPES\.STRATA\s*&& Object\.hasOwn\(config\.aliases \|\| \{\}, rawModel\) && Array\.isArray\(config\.aliases\[rawModel\]\?\.targets\)/);
+  assert.match(body, /&& Boolean\(bestLocalModelMatch\(resolvedModel\)\)/, 'only for a real local model');
   assert.match(body, /relayed: !!relay\?\.relayed,\s*swapOnDemand,/);
   assert.match(body, /plan\.action !== 'evict' \|\| !\(isAliasRequest \|\| swapOnDemand\)/);
+});
+
+test('routing keeps the ladder model local-first and overflows only on the ladder\'s say-so', () => {
+  const body = fn('resolveBackendRoute');
+  assert.match(body, /const ladderRoute = requestedModel === DUO_WORKER_ID && currentMode === 'router' && ctxLadder\.base > 0;/);
+  assert.match(body, /if \(ladderRoute && hasViableRemote && ctxLadder\.needsOverflow\(body\)\) \{\s*shouldOffload = true;/);
+  assert.match(body, /if \(!ladderRoute && alias && hasViableRemote && alias\.warm\.length > 0/, 'cold local Qwen4 does not bounce to a peer');
+  assert.match(body, /\(!ladderRoute \|\| guardDispatchPaused \|\| guardMemPaused\) && pref\.tryRemoteFirst/, 'preferLocal:false does not apply, pauses still do');
 });

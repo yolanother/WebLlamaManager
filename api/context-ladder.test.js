@@ -238,3 +238,27 @@ test('ladderStepAffordable charges the measured 2x KV and keeps the floor', () =
   assert.equal(ladderStepAffordable({ ...base, toCtx: 524288 }).afford, false);
   assert.equal(LADDER_KV_FACTOR, 2);
 });
+
+test('needsOverflow: local when it fits or a step needs no drain, peer when it must wait or cannot fit', async () => {
+  const { ladder } = ladderFixture();
+  assert.equal(ladder.needsOverflow(body(1000)), false, 'fits now');
+  assert.equal(ladder.needsOverflow(body(32000, 160000)), false, 'step with nothing in flight is local');
+  const a = await ladder.admit(body(40000));
+  assert.equal(ladder.needsOverflow(body(30000)), true, 'would wait for room');
+  assert.equal(ladder.needsOverflow(body(32000, 160000)), true, 'step would drain in-flight work');
+  a();
+  const poor = ladderFixture({ canAfford: () => false }).ladder;
+  assert.equal(poor.needsOverflow(body(32000, 160000)), true, 'no affordable rung holds it');
+  const off = new ContextLadder({ applyContext: async () => {}, canAfford: () => true });
+  assert.equal(off.needsOverflow(body(10_000_000)), false, 'disabled ladder never overflows');
+});
+
+test('needsOverflow: a queued admission means busy', async () => {
+  const { ladder } = ladderFixture();
+  const a = await ladder.admit(body(50000));
+  const waiting = ladder.admit(body(50000));
+  await tick();
+  assert.equal(ladder.needsOverflow(body(10)), true);
+  a(); (await waiting)();
+  assert.equal(ladder.needsOverflow(body(10)), false);
+});

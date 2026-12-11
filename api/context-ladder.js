@@ -128,6 +128,7 @@ export class ContextLadder {
   #chain = Promise.resolve();
   #listeners = new Set();
   #idleTimer = null;
+  #pending = 0;
   /** The model's configured (idle) window; 0 disables the ladder. */
   base = 0;
   /** The window the child is serving (or will serve on its next spawn). */
@@ -177,7 +178,30 @@ export class ContextLadder {
     const fallback = promptTokens + Math.min(outputTokens, DEFAULT_OUTPUT_RESERVATION);
     const turn = this.#chain.then(() => this.#admitTurn(total, fallback, signal, background));
     this.#chain = turn.catch(() => {});
+    this.#pending += 1;
+    const settled = () => { this.#pending -= 1; };
+    turn.then(settled, settled);
     return turn;
+  }
+
+  /**
+   * Whether a peer that can serve this request now is the better choice than queueing it
+   * here: another admission is already waiting, it would wait for room, a step-up would
+   * have to drain in-flight work, or no affordable rung holds it. A step-up with nothing
+   * in flight stays local. Does not reserve anything.
+   * @param {object} body The request body.
+   * @returns {boolean} True to prefer a peer.
+   */
+  needsOverflow(body) {
+    if (!this.base) return false;
+    if (this.#pending > 0) return true;
+    const { total } = estimateRequestDemand(body);
+    const plan = planContextAdmission({
+      rungs: ladderRungs(this.base), currentCtx: this.ctx, reservedTokens: this.reserved, demand: total,
+      canAfford: (to) => this.#canAfford(this.ctx, to, { quiet: true }),
+    });
+    if (plan.demand < total || plan.action === 'wait') return true;
+    return plan.action === 'step' && this.reserved > 0;
   }
 
   async #admitTurn(demand, fallback, signal, background) {

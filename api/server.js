@@ -167,7 +167,7 @@ import {
   restoreModelSlotWhenReady,
 } from './slot-ownership.js';
 import { contextCapabilities, modelSupportsSlotOperations } from './context-capabilities.js';
-import { ContextLadder, estimateRequestDemand, ladderRungs, ladderStepAffordable, planContextAdmission } from './context-ladder.js';
+import { ContextLadder, ladderStepAffordable } from './context-ladder.js';
 import {
   TIMING_EVIDENCE_PROFILES,
   TIMING_UNSUPPORTED_REASONS,
@@ -1643,7 +1643,17 @@ function resolveBackendRoute(requestedModel, endpoint, body, { localOnly = false
     console.log(`[routing] GPU drain: "${requestedModel}" is on a card being reserved away; serving from a peer`);
   }
 
-  if (alias && hasViableRemote && alias.warm.length > 0 && !alias.warm.some(c => c.host === 'local')) {
+  // Context ladder (Qwen4 worker): local-first even when preferLocal is false or the local
+  // target is cold, because a peer serving it may have to swap out its own engine (drakemore
+  // evicts Strata). Overflow to a peer only when the ladder would make this request wait,
+  // drain in-flight work for a step-up, or cannot hold it in any affordable window.
+  const ladderRoute = requestedModel === DUO_WORKER_ID && currentMode === 'router' && ctxLadder.base > 0;
+  if (ladderRoute && hasViableRemote && ctxLadder.needsOverflow(body)) {
+    shouldOffload = true;
+    console.log(`[routing] ctx-ladder: "${requestedModel}" would wait or cannot fit locally; serving from a peer`);
+  }
+
+  if (!ladderRoute && alias && hasViableRemote && alias.warm.length > 0 && !alias.warm.some(c => c.host === 'local')) {
     shouldOffload = true;
     console.log(`[routing] alias warm-gate: '${alias.name}' has no warm local target; serving from a warm remote member rather than loading "${requestedModel}"`);
   }
@@ -1667,7 +1677,8 @@ function resolveBackendRoute(requestedModel, endpoint, body, { localOnly = false
       console.log(`[routing] desired residency: keeping ${residency.protectedModel} resident, offloading ${requestedModel}`);
     }
   }
-  if (pref.tryRemoteFirst && hasViableRemote) {
+  // The ladder model ignores only the preferLocal preference; a thermal/memory pause still offloads it.
+  if ((!ladderRoute || guardDispatchPaused || guardMemPaused) && pref.tryRemoteFirst && hasViableRemote) {
     shouldOffload = true;
     console.log(`[routing] Try-remote (${pref.reason}): "${requestedModel}" has a viable remote backend; keeping local slot free`);
   }
@@ -8249,7 +8260,10 @@ async function ensureDs4ForModel(rawModel, resolvedModel, { requestPriority = 'i
   const isAliasRequest = rawModel === BIG_ALIAS || rawModel === SMALL_ALIAS;
   // Strata reloads in about a minute, so any operator alias that names a llama model swaps
   // it out on demand (drakemore default-medium -> Qwen4). DS4 (~87 GB) keeps the cautious rules.
-  const swapOnDemand = activeExclusive()?.type === ENGINE_TYPES.STRATA && Boolean(config.aliases?.[rawModel]);
+  // Own property only, so a model named e.g. 'constructor' is not mistaken for an alias.
+  const swapOnDemand = activeExclusive()?.type === ENGINE_TYPES.STRATA
+    && Object.hasOwn(config.aliases || {}, rawModel) && Array.isArray(config.aliases[rawModel]?.targets)
+    && Boolean(bestLocalModelMatch(resolvedModel)); // and its target is a real local model
   if (exclusive && exclusive.admitsLlamaBeside(rawModel)) {
     // Free memory is only meaningful once the engine has taken its share: while it is loading
     // (swap gate held) or settled non-ready, admitting llama would overcommit and get one OOM-killed.
