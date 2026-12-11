@@ -167,6 +167,7 @@ import {
   restoreModelSlotWhenReady,
 } from './slot-ownership.js';
 import { contextCapabilities, modelSupportsSlotOperations } from './context-capabilities.js';
+import { ContextLadder } from './context-ladder.js';
 import {
   TIMING_EVIDENCE_PROFILES,
   TIMING_UNSUPPORTED_REASONS,
@@ -524,6 +525,19 @@ let embedIntentionalStop = false;
 let downloadProcesses = new Map();
 let currentMode = 'router'; // 'router' or 'single'
 let currentPreset = null;
+// On-demand context window for the Qwen4 worker (default-medium), epic T33072811df854:
+// it serves at its configured window and steps up to 256k / 512k / 1M when a request's
+// prompt + output reservation needs it. Declared here, before anything can write the
+// models preset, because writeModelsPresetFile reads it.
+const ctxLadder = new ContextLadder({
+  applyContext: applyLadderContext,
+  canAfford: ladderCanAfford,
+  log: (msg) => addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: ${msg}`),
+});
+/** The window the ladder last applied to the worker's preset section (0 = none). */
+let ladderCtxOverride = 0;
+/** Arguments of the last writeModelsPresetFile call, so a ladder step rewrites it identically. */
+let lastPresetFileArgs = null;
 // The preset DS4 is actually serving, tracked separately from `currentPreset`.
 //
 // `currentPreset` is shared llama state: restartLlamaServer() sets it to null
@@ -8543,6 +8557,60 @@ function resolveHardwareProfile() {
 }
 
 /**
+ * Reload the Qwen4 worker at a new context window without restarting the router.
+ *
+ * Rewrites the models preset with the new ctx-size, then asks the router to re-read it
+ * (`GET /models?reload=1`). The router unloads only children whose preset changed and
+ * respawns them lazily on their next request, so other models keep serving. The caller
+ * (ContextLadder) has already drained every in-flight request to this model.
+ *
+ * @param {number} ctx The window to serve at.
+ * @returns {Promise<void>}
+ * @throws {Error} When the preset cannot be written or the router refuses the reload; the
+ *   previous window is restored in the preset file first.
+ */
+async function applyLadderContext(ctx) {
+  if (!lastPresetFileArgs) throw new Error('models preset has not been written yet');
+  const previous = ladderCtxOverride;
+  ladderCtxOverride = ctx;
+  try {
+    if (!writeModelsPresetFile(...lastPresetFileArgs)) throw new Error('could not write the models preset');
+    const response = await fetch(`http://localhost:${LLAMA_PORT}/models?reload=1`, { signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) throw new Error(`router reload returned HTTP ${response.status}`);
+  } catch (error) {
+    ladderCtxOverride = previous;
+    writeModelsPresetFile(...lastPresetFileArgs);
+    throw error;
+  }
+}
+
+/**
+ * Whether memory can hold the Qwen4 worker's KV at a bigger window.
+ *
+ * Charges the extra KV from the model's GGUF attention shape (20 KiB/token for Qwen4), x1.25
+ * for what kvFootprint does not see: the MTP draft's own one-layer KV and the QSA indexer
+ * cache. The box must stay above the memory guard's shed line plus a margin
+ * (guard.ctxLadderMarginGb, default 4 GiB), or stepping up would just get the model shed.
+ *
+ * @param {number} fromCtx Current window.
+ * @param {number} toCtx Candidate window.
+ * @returns {boolean} True when the step fits.
+ */
+function ladderCanAfford(fromCtx, toCtx) {
+  const cfg = guardCfg();
+  const gguf = bestLocalModelMatch(DUO_WORKER_ID)?.path;
+  const perToken = kvFootprint(gguf ? readGgufAttentionMetadata(gguf) : null)?.perTokenBytes || cfg.kvBytesPerToken;
+  const extraBytes = (toCtx - fromCtx) * perToken * 1.25;
+  const floorBytes = cfg.memShedBelowBytes + (config.guard?.ctxLadderMarginGb ?? 4) * (2 ** 30);
+  const afford = memAvailableBytes() - extraBytes >= floorBytes;
+  if (!afford) {
+    addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: ${toCtx} refused — needs ~${gibStr(extraBytes)} GiB more KV, `
+      + `${gibStr(memAvailableBytes())} GiB available, floor ${gibStr(floorBytes)} GiB.`);
+  }
+  return afford;
+}
+
+/**
  * Write the per-model preset INI the router reads.
  *
  * @param {number} [contextSize] Default context to publish in the global [*] section,
@@ -8601,7 +8669,17 @@ function writeModelsPresetFile(contextSize = (config.contextSize || 8192), { rpc
     // Operator per-model ctx-size / cache-ram (config.modelPresetOptions) win over generated values.
     const presetOptions = normalizeModelPresetOptions(config.modelPresetOptions);
     for (const warning of presetOptions.warnings) addLog('system', `[presets] ${warning}`);
-    const ini = renderModelsPresetIni(applyDevicePins(applyModelPresetOptions(sections, presetOptions.options), gpuPinPresetDevices(rpcEndpoint)));
+    const finalSections = applyModelPresetOptions(sections, presetOptions.options);
+    // Context ladder: the worker's configured ctx-size is the ladder's base; a stepped-up
+    // window overrides it. Only in preset mode — a router CLI --ctx-size beats every section.
+    lastPresetFileArgs = [contextSize, { rpcEndpoint }];
+    const ladderSection = resolveContextMode() === 'preset'
+      ? finalSections.find((s) => s.name === DUO_WORKER_ID) : null;
+    ctxLadder.setBase(ladderSection ? Number(ladderSection.options['ctx-size']) : 0);
+    if (ladderSection && ladderCtxOverride > ctxLadder.base) {
+      ladderSection.options = { ...ladderSection.options, 'ctx-size': String(ladderCtxOverride) };
+    }
+    const ini = renderModelsPresetIni(applyDevicePins(finalSections, gpuPinPresetDevices(rpcEndpoint)));
     if (!ini) return '';
     // MUST live under a path the ENGINE can see. The engine runs inside the
     // distrobox, which mounts only $HOME and /run/host. On a packaged appliance
@@ -13522,7 +13600,13 @@ async function acquireLocalSlot(req, res, {
   }
 
   let slotId;
+  // Context ladder (Qwen4 worker in router mode): reserve this request's KV tokens first,
+  // waiting for room or stepping the window up. Inside the try so queue keepalives tick.
+  let releaseCtx = () => {};
   try {
+    if (model === DUO_WORKER_ID && currentMode === 'router') {
+      releaseCtx = await ctxLadder.admit(req?.body, signal || getActiveRequestSignal(activeReqId));
+    }
     slotId = await llamaQueue.acquire({
       model: model || endpoint,
       endpoint,
@@ -13531,6 +13615,9 @@ async function acquireLocalSlot(req, res, {
       onPreempt,
       signal: signal || getActiveRequestSignal(activeReqId),
     });
+  } catch (error) {
+    releaseCtx();
+    throw error;
   } finally {
     if (waitTimer) clearInterval(waitTimer);
   }
@@ -13552,6 +13639,7 @@ async function acquireLocalSlot(req, res, {
     // queue (completions happening) from a wedged model (nothing completing).
     lastLocalCompletionAt = Date.now();
     llamaQueue.release(slotId);
+    releaseCtx();
   };
   // Release when the HTTP response ends for any reason: clean finish, client disconnect,
   // socket error, abort. This guarantees the slot frees even if a downstream handler
@@ -14306,6 +14394,28 @@ function finalizeChatTiming(recorder, {
  * @throws {Error} When the step returns a non-OK status or an unusable body.
  */
 async function duoChainStepRequest(model, messages, maxTokens, controls = null) {
+  // Duo steps post straight to the router, past acquireLocalSlot, so the worker's steps
+  // reserve their context here; otherwise the ladder could reload the child under them.
+  const releaseCtx = model === DUO_WORKER_ID && currentMode === 'router'
+    ? await ctxLadder.admit({ messages, max_tokens: maxTokens })
+    : () => {};
+  try {
+    return await duoChainStepFetch(model, messages, maxTokens, controls);
+  } finally {
+    releaseCtx();
+  }
+}
+
+/**
+ * The HTTP half of {@link duoChainStepRequest}: one chat completion against the router.
+ * @param {string} model Model id to ask (planner or worker).
+ * @param {Array<{role:string, content:string}>} messages Conversation for this step.
+ * @param {number} maxTokens Upper bound on the reply.
+ * @param {Object|null} controls Duo step controls forwarded to duoStepBody.
+ * @returns {Promise<{text:string, body:Object}>} The assistant text and the upstream body.
+ * @throws {Error} When the step returns a non-OK status or an unusable body.
+ */
+async function duoChainStepFetch(model, messages, maxTokens, controls = null) {
   // Timed, so a failure message can say HOW LONG it ran. The one real failure of this path
   // correlated with duration rather than payload size, and that was invisible without it.
   const stepStartedAt = Date.now();
