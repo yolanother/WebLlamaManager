@@ -17619,10 +17619,16 @@ async function handleMessages(req, res) {
   let totalRetries = 0;
   let allRetryErrors = [];
   let anyRestarted = false;
+  // Cancel the queue wait and the upstream generation when the client goes away; without
+  // it llama.cpp kept generating for minutes after headless clients aborted (2026-12-11).
+  const requestAbort = new AbortController();
+  const abortRequest = () => requestAbort.abort('client_disconnect');
+  req.once('aborted', abortRequest);
+  res.once('close', abortRequest);
   // Hold a local queue slot for the lifetime of the response (released on res close/finish)
   try {
     await acquireLocalSlot(req, res, {
-      model: requestedModel, endpoint: 'messages', activeReqId: null, priority: requestPolicy.priority
+      model: requestedModel, endpoint: 'messages', activeReqId: null, priority: requestPolicy.priority, signal: requestAbort.signal
     });
   } catch (err) {
     if (!res.headersSent) return res.status(503).json({ error: 'Request cancelled while queued', details: err.message });
@@ -17635,7 +17641,7 @@ async function handleMessages(req, res) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(proxyBody)
-    }, { label: 'messages', model: proxyBody.model });
+    }, { label: 'messages', model: proxyBody.model, signal: requestAbort.signal });
     let response = result.response;
     totalRetries = result.retries;
     allRetryErrors = [...result.retryErrors];
@@ -17654,7 +17660,7 @@ async function handleMessages(req, res) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(proxyBody)
-          }, { label: 'messages', model: proxyBody.model });
+          }, { label: 'messages', model: proxyBody.model, signal: requestAbort.signal });
           response = result.response;
           totalRetries += result.retries;
           allRetryErrors.push(...result.retryErrors);
