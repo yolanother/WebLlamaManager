@@ -167,7 +167,7 @@ import {
   restoreModelSlotWhenReady,
 } from './slot-ownership.js';
 import { contextCapabilities, modelSupportsSlotOperations } from './context-capabilities.js';
-import { ContextLadder } from './context-ladder.js';
+import { ContextLadder, estimateRequestDemand, ladderRungs, ladderStepAffordable, planContextAdmission } from './context-ladder.js';
 import {
   TIMING_EVIDENCE_PROFILES,
   TIMING_UNSUPPORTED_REASONS,
@@ -8591,25 +8591,26 @@ async function applyLadderContext(ctx) {
 /**
  * Whether memory can hold the Qwen4 worker's KV at a bigger window.
  *
- * Charges the extra KV from the model's GGUF attention shape (20 KiB/token for Qwen4), x1.25
- * for what kvFootprint does not see: the MTP draft's own one-layer KV and the QSA indexer
- * cache. The box must stay above the memory guard's shed line plus a margin
- * (guard.ctxLadderMarginGb, default 4 GiB), or stepping up would just get the model shed.
+ * Charges the extra KV from the model's GGUF attention shape (20 KiB/token for Qwen4) times
+ * the measured LADDER_KV_FACTOR (QSA indexer + MTP draft KV). The box must stay above the
+ * memory guard's shed line plus a margin (guard.ctxLadderMarginGb, default 2 GiB), or
+ * stepping up would just get the model shed.
  *
  * @param {number} fromCtx Current window.
  * @param {number} toCtx Candidate window.
+ * @param {{quiet?:boolean}} [options] Skip the refusal log (routing probes call this per request).
  * @returns {boolean} True when the step fits.
  */
-function ladderCanAfford(fromCtx, toCtx) {
+function ladderCanAfford(fromCtx, toCtx, { quiet = false } = {}) {
   const cfg = guardCfg();
   const gguf = bestLocalModelMatch(DUO_WORKER_ID)?.path;
-  const perToken = kvFootprint(gguf ? readGgufAttentionMetadata(gguf) : null)?.perTokenBytes || cfg.kvBytesPerToken;
-  const extraBytes = (toCtx - fromCtx) * perToken * 1.25;
-  const floorBytes = cfg.memShedBelowBytes + (config.guard?.ctxLadderMarginGb ?? 4) * (2 ** 30);
-  const afford = memAvailableBytes() - extraBytes >= floorBytes;
-  if (!afford) {
+  const perTokenBytes = kvFootprint(gguf ? readGgufAttentionMetadata(gguf) : null)?.perTokenBytes || cfg.kvBytesPerToken;
+  const floorBytes = cfg.memShedBelowBytes + (config.guard?.ctxLadderMarginGb ?? 2) * (2 ** 30);
+  const availableBytes = memAvailableBytes();
+  const { afford, extraBytes } = ladderStepAffordable({ fromCtx, toCtx, perTokenBytes, availableBytes, floorBytes });
+  if (!afford && !quiet) {
     addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: ${toCtx} refused — needs ~${gibStr(extraBytes)} GiB more KV, `
-      + `${gibStr(memAvailableBytes())} GiB available, floor ${gibStr(floorBytes)} GiB.`);
+      + `${gibStr(availableBytes)} GiB available, floor ${gibStr(floorBytes)} GiB.`);
   }
   return afford;
 }

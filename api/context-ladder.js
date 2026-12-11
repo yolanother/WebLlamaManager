@@ -24,6 +24,26 @@ const MEDIA_TOKEN_ESTIMATE = 1500;
 const CHARS_PER_TOKEN = 4;
 
 /**
+ * Multiplier on the GGUF-derived KV bytes per token (kvFootprint) for what a window
+ * really costs. Measured on Frostburn 2026-12-11: Qwen4-35B-A3B loads at 36.7 GiB with a
+ * 65,536 window and 45.2 GiB at 262,144, i.e. ~39.7 KiB per extra token against
+ * kvFootprint's 20 KiB. The QSA indexer cache and the MTP draft's KV make up the rest.
+ */
+export const LADDER_KV_FACTOR = 2;
+
+/**
+ * Whether memory can hold a bigger window without dropping below the floor.
+ * @param {{fromCtx:number, toCtx:number, perTokenBytes:number, availableBytes:number,
+ *   floorBytes:number}} p Current and candidate window, kvFootprint bytes per token,
+ *   MemAvailable now, and the minimum MemAvailable to leave.
+ * @returns {{afford:boolean, extraBytes:number}} The verdict and the extra bytes charged.
+ */
+export function ladderStepAffordable({ fromCtx, toCtx, perTokenBytes, availableBytes, floorBytes }) {
+  const extraBytes = (toCtx - fromCtx) * perTokenBytes * LADDER_KV_FACTOR;
+  return { afford: availableBytes - extraBytes >= floorBytes, extraBytes };
+}
+
+/**
  * Build the ladder for a model whose configured window is `base`.
  * @param {number} base The window the model serves at when idle.
  * @returns {number[]} Ascending windows, starting at `base`.

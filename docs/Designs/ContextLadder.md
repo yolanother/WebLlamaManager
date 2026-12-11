@@ -47,9 +47,14 @@ request uses. Running it at 65,536 failed on 2026-12-11 between 09:03 and 09:35Z
 - **FIFO.** Admission is first-in, first-out, so a waiting large request is not starved by
   small ones that arrive after it.
 - **Memory check.** A step is allowed only if MemAvailable minus the extra KV stays at or
-  above the guard's shed line plus `guard.ctxLadderMarginGb` (default 4 GiB).
-  - The extra KV is charged from the GGUF at 1.25×. The extra 0.25 covers the MTP draft's
-    one-layer KV and the QSA indexer, which `kvFootprint` does not count.
+  above the guard's shed line plus `guard.ctxLadderMarginGb` (default 2 GiB).
+  - The extra KV is charged at 2× the GGUF figure (`LADDER_KV_FACTOR`). This was measured
+    on Frostburn: Qwen4 costs 36.7 GiB to load at 65,536 and 45.2 GiB at 262,144. That is
+    about 39.7 KiB per extra token, against the 20 KiB `kvFootprint` derives. The QSA
+    indexer cache and the MTP draft's KV make up the rest.
+  - What this means on Frostburn with Qwen4 loaded at 65k: about 7.5 GiB more for 256k,
+    17.5 GiB for 512k and 37.5 GiB for 1M. The 512k and 1M rungs are for a box with
+    more free memory, such as drakemore with Strata evicted.
   - A refused rung is logged as `[ctx-ladder] … refused`, and the next rung up is tried.
 - **Step-down.** After 10 idle minutes with nothing reserved, the window returns to the
   base and the KV is freed.

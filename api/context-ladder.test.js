@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CONTEXT_LADDER_RUNGS, ContextLadder, ladderRungs, estimateRequestDemand, planContextAdmission,
+  CONTEXT_LADDER_RUNGS, ContextLadder, LADDER_KV_FACTOR, ladderRungs, ladderStepAffordable, estimateRequestDemand, planContextAdmission,
 } from './context-ladder.js';
 
 const RUNGS = ladderRungs(65536);
@@ -227,4 +227,14 @@ test('ContextLadder never steps up for background work (podcasts must not cost i
   (await ladder.admit(body(32000, 160000), undefined, { background: true }))();
   assert.deepEqual(applied, []);
   assert.equal(ladder.ctx, 65536);
+});
+
+test('ladderStepAffordable charges the measured 2x KV and keeps the floor', () => {
+  const GiB = 2 ** 30;
+  const base = { fromCtx: 65536, perTokenBytes: 20480, availableBytes: 27 * GiB, floorBytes: 18 * GiB };
+  const to256 = ladderStepAffordable({ ...base, toCtx: 262144 });
+  assert.equal(to256.extraBytes, 7.5 * GiB);
+  assert.equal(to256.afford, true);
+  assert.equal(ladderStepAffordable({ ...base, toCtx: 524288 }).afford, false);
+  assert.equal(LADDER_KV_FACTOR, 2);
 });
