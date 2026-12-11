@@ -13605,7 +13605,7 @@ async function acquireLocalSlot(req, res, {
   let releaseCtx = () => {};
   try {
     if (model === DUO_WORKER_ID && currentMode === 'router') {
-      releaseCtx = await ctxLadder.admit(req?.body, signal || getActiveRequestSignal(activeReqId));
+      releaseCtx = await ctxLadder.admit(req?.body, signal || getActiveRequestSignal(activeReqId), { background: priority === 'background' });
     }
     slotId = await llamaQueue.acquire({
       model: model || endpoint,

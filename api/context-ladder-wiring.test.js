@@ -21,6 +21,7 @@ const fn = (name) => {
 test('acquireLocalSlot reserves ladder context before the queue and releases it with the slot', () => {
   const body = fn('acquireLocalSlot');
   const admit = body.indexOf('ctxLadder.admit(req?.body');
+  assert.match(body, /{ background: priority === 'background' }/, 'background work never steps the window');
   assert.ok(admit > 0 && admit < body.indexOf('llamaQueue.acquire('), 'admit precedes queue acquire');
   assert.match(body, /model === DUO_WORKER_ID && currentMode === 'router'/);
   assert.match(body, /catch \(error\) \{\s*releaseCtx\(\);\s*throw error;/);

@@ -221,3 +221,10 @@ test('ContextLadder still honours a large but satisfiable max_tokens by stepping
   (await ladder.admit(body(500_000)))();
   assert.deepEqual(applied, [1048576]);
 });
+
+test('ContextLadder never steps up for background work (podcasts must not cost interactive a reload)', async () => {
+  const { ladder, applied } = ladderFixture();
+  (await ladder.admit(body(32000, 160000), undefined, { background: true }))();
+  assert.deepEqual(applied, []);
+  assert.equal(ladder.ctx, 65536);
+});

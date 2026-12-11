@@ -142,27 +142,29 @@ export class ContextLadder {
    * Wait until a request may run, stepping the window up when it needs more room.
    * @param {object} body The request body (chat, Responses or Messages).
    * @param {AbortSignal} [signal] Abandons the wait when the client goes away.
+   * @param {{background?:boolean}} [options] Background work (podcasts) never steps the
+   *   window up: a reload stalls every interactive caller for low-priority work.
    * @returns {Promise<() => void>} Idempotent release for the request's reservation.
    * @throws {DOMException} AbortError when `signal` aborts while waiting; or the
    *   applyContext error when a step-up reload fails.
    */
-  admit(body, signal) {
+  admit(body, signal, { background = false } = {}) {
     if (!this.base) return Promise.resolve(() => {});
     const { promptTokens, outputTokens, total } = estimateRequestDemand(body);
     // An output budget no affordable rung can hold (some clients send their model's whole
     // window as max_tokens) is reserved as the default instead, so it cannot claim the
     // window exclusively and serialise every other request behind it.
     const fallback = promptTokens + Math.min(outputTokens, DEFAULT_OUTPUT_RESERVATION);
-    const turn = this.#chain.then(() => this.#admitTurn(total, fallback, signal));
+    const turn = this.#chain.then(() => this.#admitTurn(total, fallback, signal, background));
     this.#chain = turn.catch(() => {});
     return turn;
   }
 
-  async #admitTurn(demand, fallback, signal) {
+  async #admitTurn(demand, fallback, signal, background) {
     clearTimeout(this.#idleTimer);
     const planFor = (tokens) => planContextAdmission({
       rungs: ladderRungs(this.base), currentCtx: this.ctx, reservedTokens: this.reserved, demand: tokens,
-      canAfford: (to) => this.#canAfford(this.ctx, to),
+      canAfford: (to) => !background && this.#canAfford(this.ctx, to),
     });
     for (;;) {
       if (signal?.aborted) throw abortError();
