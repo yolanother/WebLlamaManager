@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CONTEXT_LADDER_RUNGS, ladderRungs, estimateRequestDemand, planContextAdmission,
+  CONTEXT_LADDER_RUNGS, ContextLadder, ladderRungs, estimateRequestDemand, planContextAdmission,
 } from './context-ladder.js';
 
 const RUNGS = ladderRungs(65536);
@@ -88,4 +88,116 @@ test('with no affordable rung, clamps to the current window and runs alone', () 
   assert.deepEqual(
     planContextAdmission({ rungs: RUNGS, currentCtx: 1048576, reservedTokens: 0, demand: 2_000_000, canAfford: always }),
     { action: 'serve', demand: 943718 });
+});
+
+// ---- ContextLadder: the stateful coordinator around planContextAdmission ----
+
+const body = (maxTokens, chars = 400) => ({ messages: [{ role: 'user', content: 'x'.repeat(chars) }], max_tokens: maxTokens });
+const tick = () => new Promise((r) => setImmediate(r));
+
+function ladderFixture(overrides = {}) {
+  const applied = [];
+  const ladder = new ContextLadder({
+    applyContext: async (ctx) => { applied.push(ctx); },
+    canAfford: () => true,
+    idleStepDownMs: 60_000,
+    log: () => {},
+    ...overrides,
+  });
+  ladder.setBase(65536);
+  return { ladder, applied };
+}
+
+test('ContextLadder is a no-op until a base window is known', async () => {
+  const ladder = new ContextLadder({ applyContext: async () => { throw new Error('no'); }, canAfford: () => true });
+  const release = await ladder.admit(body(10_000_000));
+  release();
+  assert.equal(ladder.ctx, 0);
+});
+
+test('ContextLadder admits requests that fit side by side', async () => {
+  const { ladder, applied } = ladderFixture();
+  const a = await ladder.admit(body(20000));
+  const b = await ladder.admit(body(20000));
+  assert.ok(ladder.reserved > 40000);
+  a(); b(); a();
+  assert.equal(ladder.reserved, 0, 'release is idempotent');
+  assert.deepEqual(applied, []);
+});
+
+test('ContextLadder holds a request that only fits once in-flight work releases', async () => {
+  const { ladder } = ladderFixture();
+  const a = await ladder.admit(body(32000));
+  let admitted = false;
+  const pending = ladder.admit(body(32000)).then((r) => { admitted = true; return r; });
+  await tick();
+  assert.equal(admitted, false);
+  a();
+  (await pending)();
+  assert.equal(admitted, true);
+});
+
+test('ContextLadder drains, steps up once, then serves the big request', async () => {
+  const { ladder, applied } = ladderFixture();
+  const small = await ladder.admit(body(1000));
+  let admitted = false;
+  const big = ladder.admit(body(32000, 160000)).then((r) => { admitted = true; return r; });
+  await tick();
+  assert.equal(admitted, false, 'must not reload under an in-flight request');
+  assert.deepEqual(applied, []);
+  small();
+  (await big)();
+  assert.deepEqual(applied, [262144]);
+  assert.equal(ladder.ctx, 262144);
+});
+
+test('ContextLadder is FIFO: a later small request does not jump a waiting step', async () => {
+  const { ladder, applied } = ladderFixture();
+  const first = await ladder.admit(body(1000));
+  const order = [];
+  const big = ladder.admit(body(32000, 160000)).then((r) => { order.push('big'); return r; });
+  const small = ladder.admit(body(10)).then((r) => { order.push('small'); return r; });
+  await tick();
+  assert.deepEqual(order, []);
+  first();
+  (await big)(); (await small)();
+  assert.deepEqual(order, ['big', 'small']);
+  assert.deepEqual(applied, [262144]);
+});
+
+test('ContextLadder abandons a waiting request when its client aborts', async () => {
+  const { ladder } = ladderFixture();
+  const a = await ladder.admit(body(50000));
+  const controller = new AbortController();
+  const waiting = ladder.admit(body(50000), controller.signal);
+  controller.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  a();
+  (await ladder.admit(body(50000)))();
+});
+
+test('ContextLadder steps back to the base window after an idle period', async () => {
+  const { ladder, applied } = ladderFixture({ idleStepDownMs: 20 });
+  (await ladder.admit(body(32000, 160000)))();
+  assert.deepEqual(applied, [262144]);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(applied, [262144, 65536]);
+  assert.equal(ladder.ctx, 65536);
+});
+
+test('ContextLadder keeps the window and propagates a failed reload', async () => {
+  let fail = true;
+  const { ladder } = ladderFixture({ applyContext: async () => { if (fail) throw new Error('reload failed'); } });
+  await assert.rejects(ladder.admit(body(32000, 160000)), /reload failed/);
+  assert.equal(ladder.ctx, 65536);
+  fail = false;
+  (await ladder.admit(body(10)))();
+});
+
+test('ContextLadder passes the current and candidate window to canAfford', async () => {
+  const seen = [];
+  const { ladder } = ladderFixture({ canAfford: (from, to) => { seen.push([from, to]); return to !== 262144; } });
+  (await ladder.admit(body(32000, 160000)))();
+  assert.deepEqual(seen, [[65536, 262144], [65536, 524288]]);
+  assert.equal(ladder.ctx, 524288);
 });

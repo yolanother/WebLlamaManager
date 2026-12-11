@@ -7,8 +7,9 @@
 // through 256k, 512k and 1M rungs when a request's prompt plus output reservation
 // cannot fit. Requests reserve tokens against a shared KV cache with 10% headroom,
 // so concurrent long generations wait instead of filling the cache (a full KV is
-// what crashed the Qwen4 MTP draft decoder on 2026-12-11). No I/O lives here; the
-// server owns reloads, memory checks and the reservation bookkeeping.
+// what crashed the Qwen4 MTP draft decoder on 2026-12-11). planContextAdmission is the
+// pure decision; ContextLadder holds the reservations, FIFO admission, drain-before-
+// reload and idle step-down, with the reload and memory check injected by the server.
 
 /** Rungs above the base window; Qwen4-35B-A3B's GGUF is trained to 1,048,576. */
 export const CONTEXT_LADDER_RUNGS = Object.freeze([262144, 524288, 1048576]);
@@ -86,4 +87,136 @@ export function planContextAdmission({ rungs, currentCtx, reservedTokens, demand
   if (ctx) return { action: 'step', ctx, demand };
   const clamped = usable(currentCtx);
   return { action: reservedTokens === 0 ? 'serve' : 'wait', demand: clamped };
+}
+
+/**
+ * Stateful coordinator for one model's context ladder.
+ *
+ * Admissions are FIFO (a promise chain): a request waiting for room or for a step-up
+ * blocks later arrivals, so a big request cannot be starved by a stream of small ones.
+ * ponytail: one global FIFO per model; a small request that would fit waits behind a big
+ * one. Add per-class lanes if that latency ever matters.
+ * A step-up drains every in-flight reservation first, because reloading the child kills
+ * whatever it is generating. After `idleStepDownMs` with nothing reserved, the window
+ * returns to the base so the extra KV is given back.
+ */
+export class ContextLadder {
+  #apply;
+  #canAfford;
+  #idleMs;
+  #log;
+  #chain = Promise.resolve();
+  #listeners = new Set();
+  #idleTimer = null;
+  /** The model's configured (idle) window; 0 disables the ladder. */
+  base = 0;
+  /** The window the child is serving (or will serve on its next spawn). */
+  ctx = 0;
+  /** Tokens reserved by admitted, unfinished requests. */
+  reserved = 0;
+
+  /**
+   * @param {{applyContext:(ctx:number)=>Promise<void>, canAfford:(fromCtx:number, toCtx:number)=>boolean,
+   *   idleStepDownMs?:number, log?:(msg:string)=>void}} deps Reloads the child at a new window,
+   *   checks memory for a candidate window, idle delay before stepping down, and a logger.
+   */
+  constructor({ applyContext, canAfford, idleStepDownMs = 10 * 60_000, log = () => {} }) {
+    this.#apply = applyContext;
+    this.#canAfford = canAfford;
+    this.#idleMs = idleStepDownMs;
+    this.#log = log;
+  }
+
+  /**
+   * Record the model's configured window. A non-positive value disables the ladder
+   * (for example when the router's CLI context overrides every preset).
+   * @param {number} base The configured window.
+   */
+  setBase(base) {
+    this.base = Number.isSafeInteger(base) && base > 0 ? base : 0;
+    if (!this.base) this.ctx = 0;
+    else if (this.ctx < this.base) this.ctx = this.base;
+  }
+
+  /**
+   * Wait until a request may run, stepping the window up when it needs more room.
+   * @param {object} body The request body (chat, Responses or Messages).
+   * @param {AbortSignal} [signal] Abandons the wait when the client goes away.
+   * @returns {Promise<() => void>} Idempotent release for the request's reservation.
+   * @throws {DOMException} AbortError when `signal` aborts while waiting; or the
+   *   applyContext error when a step-up reload fails.
+   */
+  admit(body, signal) {
+    if (!this.base) return Promise.resolve(() => {});
+    const { total } = estimateRequestDemand(body);
+    const turn = this.#chain.then(() => this.#admitTurn(total, signal));
+    this.#chain = turn.catch(() => {});
+    return turn;
+  }
+
+  async #admitTurn(demand, signal) {
+    clearTimeout(this.#idleTimer);
+    for (;;) {
+      if (signal?.aborted) throw abortError();
+      const plan = planContextAdmission({
+        rungs: ladderRungs(this.base), currentCtx: this.ctx, reservedTokens: this.reserved, demand,
+        canAfford: (to) => this.#canAfford(this.ctx, to),
+      });
+      if (plan.action === 'serve') return this.#reserve(plan.demand);
+      if (plan.action === 'wait' || this.reserved > 0) {
+        await this.#nextRelease(signal);
+        continue;
+      }
+      await this.#apply(plan.ctx);
+      this.#log(`context ${this.ctx} -> ${plan.ctx} for a ~${demand}-token request`);
+      this.ctx = plan.ctx;
+    }
+  }
+
+  #reserve(tokens) {
+    this.reserved += tokens;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.reserved -= tokens;
+      for (const listener of [...this.#listeners]) listener();
+      this.#scheduleStepDown();
+    };
+  }
+
+  #nextRelease(signal) {
+    return new Promise((resolve, reject) => {
+      const onAbort = () => { this.#listeners.delete(onRelease); reject(abortError()); };
+      const onRelease = () => {
+        this.#listeners.delete(onRelease);
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      this.#listeners.add(onRelease);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  #scheduleStepDown() {
+    if (this.reserved > 0 || this.ctx <= this.base) return;
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = setTimeout(() => {
+      this.#chain = this.#chain.then(async () => {
+        if (this.reserved > 0 || this.ctx <= this.base) return;
+        try {
+          await this.#apply(this.base);
+          this.#log(`idle: context ${this.ctx} -> ${this.base}`);
+          this.ctx = this.base;
+        } catch (e) {
+          this.#log(`idle step-down failed: ${e.message}`);
+        }
+      });
+    }, this.#idleMs);
+    this.#idleTimer.unref?.();
+  }
+}
+
+function abortError() {
+  return new DOMException('Request aborted while waiting for context', 'AbortError');
 }
