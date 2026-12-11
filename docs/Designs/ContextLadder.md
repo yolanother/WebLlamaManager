@@ -64,6 +64,35 @@ request uses. Running it at 65,536 failed on 2026-12-11 between 09:03 and 09:35Z
 - **Logs.** Look for `[ctx-ladder] ggml-org_Qwen4-35B-A3B-GGUF: context 65536 -> 262144 …`
   in the system log.
 
+## Priority, overflow and drakemore (2026-12-11)
+
+- **Background work never steps up.** A request with `x-llama-priority: background` (or
+  `request_priority`) reserves within the current window. A step-up drains and reloads
+  the child, which would stall interactive callers for low-priority work such as podcasts.
+- **Overflow to a peer.** `resolveBackendRoute` keeps the Qwen4 worker local-first. This
+  holds even though Frostburn's `backends.preferLocal` is false, and even when the local
+  target is cold, because a peer serving it may have to swap out its own engine.
+  - It offloads only when `ContextLadder.needsOverflow` says the request would queue
+    behind another admission, wait for room, drain in-flight work for a step-up, or fit
+    no affordable window.
+  - A thermal or memory pause still offloads as before.
+  - On Frostburn, `default-medium` lists the drakemore backend as its second target.
+- **Strata swaps out on demand.** On a box where Strata is the exclusive engine, any
+  operator alias that resolves to a real local llama model evicts Strata when the model
+  cannot fit beside it (`ds4EvictionPlan` `swapOnDemand`).
+  - This applies even to relayed work and even when another node could serve it.
+  - Background requests still defer.
+  - Deactivation drains Strata's in-flight request first.
+  - DS4 keeps its cautious idle, remote and relay rules.
+  - Strata comes back on demand: the next request that resolves to its preset
+    re-activates it.
+- **`default-current` (configuration only).** For jobs that accept any good model, such
+  as podcasts, configure an alias whose targets are the acceptable models. The alias warm
+  gate serves whichever target is resident and loads one only when none is.
+  - drakemore: `[strata-qwen38-flash-iq3s, ggml-org_Qwen4-35B-A3B-GGUF]`.
+  - Frostburn: `[drakemore backend default-current, local Qwen4]`.
+  - Clients pair it with background priority.
+
 ## Limits
 
 - The prompt estimate is a heuristic, not an exact count; the 10% headroom absorbs its
