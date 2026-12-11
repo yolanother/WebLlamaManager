@@ -192,6 +192,12 @@ Defaults are baked into `release-runner.sh` / `watch-main.sh`. To override, copy
 `config.env.example` to `config.env` (git-ignored) and set only what differs. The
 `config.env` must never contain the passphrase.
 
+- `RELEASE_BUILD_MEMORY` (default `32g`) caps the builder container's memory.
+  - The build shares Frostburn with resident LLMs. On 2026-12-11 an uncapped build
+    beside a large llama load triggered the OOM killer, which took a `llama-server`.
+  - Inside the cap the kernel reclaims the build's own page cache. At worst the build
+    fails, never a model.
+
 ## Related
 
 - Respin build sequence: `.../llama-manager-ubuntu-respin-src/docs/BUILDING.md`

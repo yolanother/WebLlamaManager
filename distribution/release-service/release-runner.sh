@@ -229,9 +229,15 @@ NAS_REAL="$(readlink -f "$NAS_ROOT")"
 CB_ARGS=(--inputs "$INPUTS_DIR" --source /source)
 [ "$MODE" = "dry-run" ] && CB_ARGS+=(--dry-run)
 
-log "Launching builder container ($BUILDER_IMAGE)"
+# Cap the build's memory. On 2026-12-11 an uncapped build (its sha256sum and the
+# ISO's page cache) plus a large llama load drove MemAvailable to 4 GiB and the
+# OOM killer took a llama-server, which is the known trigger for the amdgpu
+# panic. Inside the cap, the kernel reclaims the build's own page cache and, at
+# worst, fails the build, never a model.
+log "Launching builder container ($BUILDER_IMAGE, memory cap ${RELEASE_BUILD_MEMORY:-32g})"
 podman run --rm \
   --pull=never \
+  --memory "${RELEASE_BUILD_MEMORY:-32g}" \
   -v "$RESPIN_REPO:/workspace" \
   -v "$APP_BUILD_WORKTREE:/source:ro" \
   -v "$NAS_REAL:$NAS_ROOT" \
