@@ -8636,9 +8636,11 @@ function ladderStepCheck(fromCtx, toCtx, { quiet = false, reclaim = true } = {})
   const perTokenBytes = kvFootprint(gguf ? readGgufAttentionMetadata(gguf) : null)?.perTokenBytes || cfg.kvBytesPerToken;
   const floorBytes = cfg.memShedBelowBytes + (config.guard?.ctxLadderMarginGb ?? 8) * (2 ** 30);
   const availableBytes = memAvailableBytes();
-  // Strata's measured MemAvailable drop at spawn (estimate as fallback) is what a swap frees.
+  // What a swap frees: the smaller of Strata's measured MemAvailable drop at spawn and its
+  // estimate, so a borderline step is refused rather than swapping Strata out for nothing.
   const hip = activeExclusive()?.type === ENGINE_TYPES.STRATA ? activeExclusive().runtime()?.hipFootprint : null;
-  const reclaimableBytes = reclaim && hip ? Math.max(0, hip.measuredBytes || hip.estimatedBytes || 0) : 0;
+  const conservative = hip ? Math.min(hip.measuredBytes || Infinity, hip.estimatedBytes || Infinity) : 0;
+  const reclaimableBytes = reclaim && Number.isFinite(conservative) ? Math.max(0, conservative) : 0;
   const result = ladderStepAffordable({ fromCtx, toCtx, perTokenBytes, availableBytes, floorBytes, reclaimableBytes });
   if (!result.afford && !quiet) {
     addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: ${toCtx} refused — needs ~${gibStr(result.extraBytes)} GiB more KV, `

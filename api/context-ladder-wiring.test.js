@@ -70,7 +70,7 @@ test('ladder steps keep a real margin, wait out memory pressure, and may swap St
   assert.match(check, /guardMemState !== 'normal'/, 'no step while the memory guard is in watch or shed');
   assert.match(check, /activeExclusive\(\)\?\.type === ENGINE_TYPES\.STRATA/, 'only Strata counts as reclaimable');
   assert.match(check, /runtime\(\)\?\.hipFootprint/, 'reclaim uses the measured footprint');
-  assert.match(check, /hip\.measuredBytes \|\| hip\.estimatedBytes/);
+  assert.match(check, /Math\.min\(hip\.measuredBytes \|\| Infinity, hip\.estimatedBytes \|\| Infinity\)/, 'the conservative of measured and estimated, so a borderline step never swaps Strata out for nothing');
   const apply = fn('applyLadderContext');
   assert.match(apply, /evictFirst[\s\S]*\.deactivate\(\)/, 'Strata is swapped out before the reload');
   assert.match(apply, /reclaim: false/, 're-checks real memory after the swap');
