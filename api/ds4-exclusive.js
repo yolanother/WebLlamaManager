@@ -305,14 +305,23 @@ export function ds4EvictionReadiness({ inFlight = 0, waitedMs = 0, maxWaitMs = 0
  * @param {number} p.ds4IdleMs          Time since DS4 last served a request.
  * @param {number} p.idleEvictAfterMs   Idle time past which eviction is cheap.
  * @param {string} p.requestPriority    'interactive' | 'background'.
+ * @param {boolean} [p.relayed]         Whether another manager relayed this request to us.
+ * @param {boolean} [p.swapOnDemand]    The engine is cheap to reload (Strata, ~1 min) and an
+ *   operator alias names the llama model: swap on demand regardless of idle time, relaying
+ *   or remotes (drakemore default-medium -> Qwen4, 2026-12-11). Background work still defers.
  * @returns {{action:'co-reside'|'offload'|'evict'|'defer', reason:string}}
  */
 export function ds4EvictionPlan({
   fits = false, hasViableRemote = false, ds4IdleMs = 0,
-  idleEvictAfterMs = 600000, requestPriority = 'interactive', relayed = false,
+  idleEvictAfterMs = 600000, requestPriority = 'interactive', relayed = false, swapOnDemand = false,
 } = {}) {
   if (fits) {
     return { action: 'co-reside', reason: 'the model fits beside DS4' };
+  }
+  if (swapOnDemand) {
+    return requestPriority === 'background'
+      ? { action: 'defer', reason: 'background-priority work never swaps the exclusive engine out' }
+      : { action: 'evict', reason: 'an operator alias names this llama model, so the engine swaps on demand' };
   }
   const idleMin = Math.round(ds4IdleMs / 60000);
   // Work another manager offloaded to us must not cost an 87 GB eviction. That

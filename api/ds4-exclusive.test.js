@@ -449,3 +449,20 @@ test('exclusiveUnavailable503Body: OpenAI-style 503 body naming the engine and m
   assert.equal(typeof b.error.type, 'string');
   assert.equal(typeof b.error.code, 'string');
 });
+
+test('ds4EvictionPlan swaps on demand for an alias the operator pointed at a llama model', () => {
+  // drakemore 2026-12-11: default-medium -> Qwen4 must replace a busy Strata, even for
+  // work Frostburn relayed and even when another node could serve it.
+  const r = ds4EvictionPlan({ fits: false, hasViableRemote: true, ds4IdleMs: 0, relayed: true, swapOnDemand: true });
+  assert.equal(r.action, 'evict');
+  assert.match(r.reason, /on demand/);
+});
+
+test('ds4EvictionPlan never swaps on demand for background work', () => {
+  const r = ds4EvictionPlan({ fits: false, hasViableRemote: false, ds4IdleMs: 0, swapOnDemand: true, requestPriority: 'background' });
+  assert.equal(r.action, 'defer');
+});
+
+test('ds4EvictionPlan still co-resides before swapping on demand', () => {
+  assert.equal(ds4EvictionPlan({ fits: true, swapOnDemand: true }).action, 'co-reside');
+});

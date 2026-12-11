@@ -46,3 +46,10 @@ test('a ladder step reloads only the changed child via the router preset re-read
   assert.match(body, /\/models\?reload=1/);
   assert.doesNotMatch(body, /restartLlamaServer/);
 });
+
+test('an operator alias naming a llama model swaps Strata out on demand; DS4 keeps the cautious rules', () => {
+  const body = fn('ensureDs4ForModel');
+  assert.match(body, /swapOnDemand = activeExclusive\(\)\?\.type === ENGINE_TYPES\.STRATA && Boolean\(config\.aliases\?\.\[rawModel\]\)/);
+  assert.match(body, /relayed: !!relay\?\.relayed,\s*swapOnDemand,/);
+  assert.match(body, /plan\.action !== 'evict' \|\| !\(isAliasRequest \|\| swapOnDemand\)/);
+});

@@ -8247,6 +8247,9 @@ async function ensureDs4ForModel(rawModel, resolvedModel, { requestPriority = 'i
   // Strata non-alias miss that does not fit never evicts Strata.
   const exclusive = activeExclusive();
   const isAliasRequest = rawModel === BIG_ALIAS || rawModel === SMALL_ALIAS;
+  // Strata reloads in about a minute, so any operator alias that names a llama model swaps
+  // it out on demand (drakemore default-medium -> Qwen4). DS4 (~87 GB) keeps the cautious rules.
+  const swapOnDemand = activeExclusive()?.type === ENGINE_TYPES.STRATA && Boolean(config.aliases?.[rawModel]);
   if (exclusive && exclusive.admitsLlamaBeside(rawModel)) {
     // Free memory is only meaningful once the engine has taken its share: while it is loading
     // (swap gate held) or settled non-ready, admitting llama would overcommit and get one OOM-killed.
@@ -8301,8 +8304,9 @@ async function ensureDs4ForModel(rawModel, resolvedModel, { requestPriority = 'i
         // 87 GB eviction: that node had alternatives and chose us, and bouncing
         // relayed work around the fleet is how a loop starts.
         relayed: !!relay?.relayed,
+        swapOnDemand,
       });
-      if (plan.action !== 'evict' || !isAliasRequest) {
+      if (plan.action !== 'evict' || !(isAliasRequest || swapOnDemand)) {
         // Leave DS4 exactly as it is. ds4RequestTarget then routes this request
         // to a remote backend (or refuses it cleanly), which is what the
         // exclusive-mode path already does for any non-alias model.
