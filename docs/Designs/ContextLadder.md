@@ -38,8 +38,12 @@ request uses. Running it at 65,536 failed on 2026-12-11 between 09:03 and 09:35Z
      the worker's preset `ctx-size` and calls the router's `GET /models?reload=1`. The
      router unloads only the changed child, which respawns at the new window on its next
      request. Other models and the router stay up.
-  4. If no affordable rung fits, the reservation is clamped to the whole current window.
-     The request then runs alone.
+  4. If no affordable rung fits the full budget, the request is planned again with its
+     output reservation capped at the 8,192 default. Some clients send their model's
+     whole window as `max_tokens`, and such a budget must not claim the window
+     exclusively. Only when even that does not fit, because the prompt itself is too
+     large, is the reservation clamped to the whole current window, so the request runs
+     alone.
 - **FIFO.** Admission is first-in, first-out, so a waiting large request is not starved by
   small ones that arrive after it.
 - **Memory check.** A step is allowed only if MemAvailable minus the extra KV stays at or

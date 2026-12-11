@@ -148,20 +148,27 @@ export class ContextLadder {
    */
   admit(body, signal) {
     if (!this.base) return Promise.resolve(() => {});
-    const { total } = estimateRequestDemand(body);
-    const turn = this.#chain.then(() => this.#admitTurn(total, signal));
+    const { promptTokens, outputTokens, total } = estimateRequestDemand(body);
+    // An output budget no affordable rung can hold (some clients send their model's whole
+    // window as max_tokens) is reserved as the default instead, so it cannot claim the
+    // window exclusively and serialise every other request behind it.
+    const fallback = promptTokens + Math.min(outputTokens, DEFAULT_OUTPUT_RESERVATION);
+    const turn = this.#chain.then(() => this.#admitTurn(total, fallback, signal));
     this.#chain = turn.catch(() => {});
     return turn;
   }
 
-  async #admitTurn(demand, signal) {
+  async #admitTurn(demand, fallback, signal) {
     clearTimeout(this.#idleTimer);
+    const planFor = (tokens) => planContextAdmission({
+      rungs: ladderRungs(this.base), currentCtx: this.ctx, reservedTokens: this.reserved, demand: tokens,
+      canAfford: (to) => this.#canAfford(this.ctx, to),
+    });
     for (;;) {
       if (signal?.aborted) throw abortError();
-      const plan = planContextAdmission({
-        rungs: ladderRungs(this.base), currentCtx: this.ctx, reservedTokens: this.reserved, demand,
-        canAfford: (to) => this.#canAfford(this.ctx, to),
-      });
+      let plan = planFor(demand);
+      // Clamped means no affordable rung holds the full budget: retry with the fallback.
+      if (plan.demand < demand && fallback < demand) plan = planFor(fallback);
       if (plan.action === 'serve') return this.#reserve(plan.demand);
       if (plan.action === 'wait' || this.reserved > 0) {
         await this.#nextRelease(signal);

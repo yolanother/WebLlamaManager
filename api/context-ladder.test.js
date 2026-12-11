@@ -201,3 +201,23 @@ test('ContextLadder passes the current and candidate window to canAfford', async
   assert.deepEqual(seen, [[65536, 262144], [65536, 524288]]);
   assert.equal(ladder.ctx, 524288);
 });
+
+test('ContextLadder does not let an absurd max_tokens take the window exclusively', async () => {
+  // Nothing affordable fits a 2M-token budget, so the request reserves the default
+  // output instead of clamping to the whole window and serialising everyone behind it.
+  const { ladder, applied } = ladderFixture({ canAfford: () => false });
+  const other = await ladder.admit(body(1000));
+  let admitted = false;
+  const greedy = ladder.admit(body(2_000_000)).then((r) => { admitted = true; return r; });
+  await tick();
+  assert.equal(admitted, true, 'admitted beside in-flight work');
+  assert.ok(ladder.reserved < 20000, `reserved ${ladder.reserved}`);
+  (await greedy)(); other();
+  assert.deepEqual(applied, []);
+});
+
+test('ContextLadder still honours a large but satisfiable max_tokens by stepping up', async () => {
+  const { ladder, applied } = ladderFixture();
+  (await ladder.admit(body(500_000)))();
+  assert.deepEqual(applied, [1048576]);
+});
