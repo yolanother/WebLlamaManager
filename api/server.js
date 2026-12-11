@@ -8589,6 +8589,13 @@ function resolveHardwareProfile() {
  */
 async function applyLadderContext(ctx) {
   if (!lastPresetFileArgs) throw new Error('models preset has not been written yet');
+  const from = ctxLadder.ctx;
+  if (ctx > from && ladderStepCheck(from, ctx, { quiet: true }).evictFirst) {
+    const exclusive = activeExclusive();
+    addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: swapping ${exclusive.label} out to make room for ${ctx}`);
+    await exclusive.deactivate();
+    if (!ladderStepCheck(from, ctx, { reclaim: false }).afford) throw new Error(`${ctx} still does not fit after swapping ${exclusive.label} out`);
+  }
   const previous = ladderCtxOverride;
   ladderCtxOverride = ctx;
   try {
@@ -8603,30 +8610,52 @@ async function applyLadderContext(ctx) {
 }
 
 /**
- * Whether memory can hold the Qwen4 worker's KV at a bigger window.
+ * Whether memory can hold the Qwen4 worker's KV at a bigger window, and whether the
+ * exclusive engine has to be swapped out first.
  *
  * Charges the extra KV from the model's GGUF attention shape (20 KiB/token for Qwen4) times
- * the measured LADDER_KV_FACTOR (QSA indexer + MTP draft KV). The box must stay above the
- * memory guard's shed line plus a margin (guard.ctxLadderMarginGb, default 2 GiB), or
- * stepping up would just get the model shed.
+ * the measured LADDER_KV_FACTOR. The box must stay above the memory guard's shed line plus
+ * a margin (guard.ctxLadderMarginGb, default 8 GiB): a step that passed with 0.1 GiB to
+ * spare OOM-killed llama-server on Frostburn (2026-12-11). No step while the guard is in
+ * watch or shed. On a Strata box, Strata's measured footprint counts as reclaimable, so an
+ * interactive 512k/1M step swaps it out rather than clamping (background never steps).
  *
  * @param {number} fromCtx Current window.
  * @param {number} toCtx Candidate window.
- * @param {{quiet?:boolean}} [options] Skip the refusal log (routing probes call this per request).
- * @returns {boolean} True when the step fits.
+ * @param {{quiet?:boolean, reclaim?:boolean}} [options] `quiet` skips the refusal log
+ *   (routing probes call this per request); `reclaim:false` ignores Strata's memory.
+ * @returns {{afford:boolean, evictFirst:boolean}} The verdict and whether Strata must go first.
  */
-function ladderCanAfford(fromCtx, toCtx, { quiet = false } = {}) {
+function ladderStepCheck(fromCtx, toCtx, { quiet = false, reclaim = true } = {}) {
   const cfg = guardCfg();
+  if (guardMemState !== 'normal') {
+    if (!quiet) addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: ${toCtx} refused — memory guard is in ${guardMemState}.`);
+    return { afford: false, evictFirst: false };
+  }
   const gguf = bestLocalModelMatch(DUO_WORKER_ID)?.path;
   const perTokenBytes = kvFootprint(gguf ? readGgufAttentionMetadata(gguf) : null)?.perTokenBytes || cfg.kvBytesPerToken;
-  const floorBytes = cfg.memShedBelowBytes + (config.guard?.ctxLadderMarginGb ?? 2) * (2 ** 30);
+  const floorBytes = cfg.memShedBelowBytes + (config.guard?.ctxLadderMarginGb ?? 8) * (2 ** 30);
   const availableBytes = memAvailableBytes();
-  const { afford, extraBytes } = ladderStepAffordable({ fromCtx, toCtx, perTokenBytes, availableBytes, floorBytes });
-  if (!afford && !quiet) {
-    addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: ${toCtx} refused — needs ~${gibStr(extraBytes)} GiB more KV, `
-      + `${gibStr(availableBytes)} GiB available, floor ${gibStr(floorBytes)} GiB.`);
+  // Strata's measured MemAvailable drop at spawn (estimate as fallback) is what a swap frees.
+  const hip = activeExclusive()?.type === ENGINE_TYPES.STRATA ? activeExclusive().runtime()?.hipFootprint : null;
+  const reclaimableBytes = reclaim && hip ? Math.max(0, hip.measuredBytes || hip.estimatedBytes || 0) : 0;
+  const result = ladderStepAffordable({ fromCtx, toCtx, perTokenBytes, availableBytes, floorBytes, reclaimableBytes });
+  if (!result.afford && !quiet) {
+    addLog('system', `[ctx-ladder] ${DUO_WORKER_ID}: ${toCtx} refused — needs ~${gibStr(result.extraBytes)} GiB more KV, `
+      + `${gibStr(availableBytes)} GiB available${reclaimableBytes ? ` (+${gibStr(reclaimableBytes)} GiB reclaimable)` : ''}, floor ${gibStr(floorBytes)} GiB.`);
   }
-  return afford;
+  return result;
+}
+
+/**
+ * ContextLadder's affordability callback: see ladderStepCheck.
+ * @param {number} fromCtx Current window.
+ * @param {number} toCtx Candidate window.
+ * @param {{quiet?:boolean}} [options] Skip the refusal log.
+ * @returns {boolean} True when the step fits (possibly after swapping Strata out).
+ */
+function ladderCanAfford(fromCtx, toCtx, options) {
+  return ladderStepCheck(fromCtx, toCtx, options).afford;
 }
 
 /**

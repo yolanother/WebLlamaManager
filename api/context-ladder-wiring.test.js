@@ -63,3 +63,15 @@ test('routing keeps the ladder model local-first and overflows only on the ladde
   assert.match(body, /if \(!ladderRoute && alias && hasViableRemote && alias\.warm\.length > 0/, 'cold local Qwen4 does not bounce to a peer');
   assert.match(body, /\(!ladderRoute \|\| guardDispatchPaused \|\| guardMemPaused\) && pref\.tryRemoteFirst/, 'preferLocal:false does not apply, pauses still do');
 });
+
+test('ladder steps keep a real margin, wait out memory pressure, and may swap Strata out first', () => {
+  const check = fn('ladderStepCheck');
+  assert.match(check, /config\.guard\?\.ctxLadderMarginGb \?\? 8/, 'default margin 8 GiB above the shed line');
+  assert.match(check, /guardMemState !== 'normal'/, 'no step while the memory guard is in watch or shed');
+  assert.match(check, /activeExclusive\(\)\?\.type === ENGINE_TYPES\.STRATA/, 'only Strata counts as reclaimable');
+  assert.match(check, /runtime\(\)\?\.hipFootprint/, 'reclaim uses the measured footprint');
+  assert.match(check, /hip\.measuredBytes \|\| hip\.estimatedBytes/);
+  const apply = fn('applyLadderContext');
+  assert.match(apply, /evictFirst[\s\S]*\.deactivate\(\)/, 'Strata is swapped out before the reload');
+  assert.match(apply, /reclaim: false/, 're-checks real memory after the swap');
+});

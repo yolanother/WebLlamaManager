@@ -17,6 +17,13 @@ export const CONTEXT_LADDER_RUNGS = Object.freeze([262144, 524288, 1048576]);
 /** Output reservation when a request names no max-output field (the engine default is unbounded). */
 export const DEFAULT_OUTPUT_RESERVATION = 8192;
 
+/**
+ * Most output budget a request is charged toward its window. At ~20-40 tok/s, 32k tokens
+ * is 15-30 minutes of generation; a larger max_tokens is a ceiling, not a need, and must
+ * not reload the model at 1M by itself (Frostburn OOM 2026-12-11).
+ */
+export const MAX_OUTPUT_RESERVATION = 32768;
+
 /** Flat token charge for one base64/data-URL media string, instead of its byte length. */
 const MEDIA_TOKEN_ESTIMATE = 1500;
 
@@ -36,11 +43,16 @@ export const LADDER_KV_FACTOR = 2;
  * @param {{fromCtx:number, toCtx:number, perTokenBytes:number, availableBytes:number,
  *   floorBytes:number}} p Current and candidate window, kvFootprint bytes per token,
  *   MemAvailable now, and the minimum MemAvailable to leave.
- * @returns {{afford:boolean, extraBytes:number}} The verdict and the extra bytes charged.
+ *   `reclaimableBytes` (optional): memory an exclusive engine (Strata) would free if it
+ *   were swapped out; a step that only fits after that is affordable with `evictFirst`.
+ * @returns {{afford:boolean, evictFirst:boolean, extraBytes:number}} The verdict, whether
+ *   the exclusive engine must go first, and the extra bytes charged.
  */
-export function ladderStepAffordable({ fromCtx, toCtx, perTokenBytes, availableBytes, floorBytes }) {
+export function ladderStepAffordable({ fromCtx, toCtx, perTokenBytes, availableBytes, floorBytes, reclaimableBytes = 0 }) {
   const extraBytes = (toCtx - fromCtx) * perTokenBytes * LADDER_KV_FACTOR;
-  return { afford: availableBytes - extraBytes >= floorBytes, extraBytes };
+  if (availableBytes - extraBytes >= floorBytes) return { afford: true, evictFirst: false, extraBytes };
+  const evictFirst = reclaimableBytes > 0 && availableBytes + reclaimableBytes - extraBytes >= floorBytes;
+  return { afford: evictFirst, evictFirst, extraBytes };
 }
 
 /**
@@ -78,7 +90,7 @@ export function estimateRequestDemand(body) {
   const promptTokens = Math.ceil(json.length / CHARS_PER_TOKEN) + media * MEDIA_TOKEN_ESTIMATE;
   const requested = [body?.max_tokens, body?.max_completion_tokens, body?.max_output_tokens]
     .find((v) => Number.isSafeInteger(v) && v > 0);
-  const outputTokens = requested ?? DEFAULT_OUTPUT_RESERVATION;
+  const outputTokens = Math.min(requested ?? DEFAULT_OUTPUT_RESERVATION, MAX_OUTPUT_RESERVATION);
   return { promptTokens, outputTokens, total: promptTokens + outputTokens };
 }
 

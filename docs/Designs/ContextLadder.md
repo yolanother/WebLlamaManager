@@ -27,6 +27,11 @@ request uses. Running it at 65,536 failed on 2026-12-11 between 09:03 and 09:35Z
     or a `data` field counts as 1,500 tokens each, not its byte length.
   - The output reservation is `max_tokens`, `max_completion_tokens` or
     `max_output_tokens`. When none is set it is 8,192.
+  - The output reservation is capped at 32,768 (`MAX_OUTPUT_RESERVATION`). A larger
+    `max_tokens` is a ceiling, not a need: at 20–40 tok/s, 32k tokens is already 15–30
+    minutes of output. Only a large prompt can grow the window. On 2026-12-11 a 7-token
+    prompt with `max_tokens: 600000` reloaded Qwen4 at 1M on Frostburn, and that
+    contributed to a kernel OOM kill.
 - **Headroom.** Only 90% of a window can be reserved. The KV never runs full, which keeps
   the MTP draft out of the state that crashed it. The engine cannot switch MTP off per
   request (`--spec-type` is fixed at load), so the headroom is the guard.
@@ -39,22 +44,32 @@ request uses. Running it at 65,536 failed on 2026-12-11 between 09:03 and 09:35Z
      router unloads only the changed child, which respawns at the new window on its next
      request. Other models and the router stay up.
   4. If no affordable rung fits the full budget, the request is planned again with its
-     output reservation capped at the 8,192 default. Some clients send their model's
-     whole window as `max_tokens`, and such a budget must not claim the window
-     exclusively. Only when even that does not fit, because the prompt itself is too
+     output reservation capped at the 8,192 default. Only when even that does not fit, because the prompt itself is too
      large, is the reservation clamped to the whole current window, so the request runs
      alone.
 - **FIFO.** Admission is first-in, first-out, so a waiting large request is not starved by
   small ones that arrive after it.
 - **Memory check.** A step is allowed only if MemAvailable minus the extra KV stays at or
-  above the guard's shed line plus `guard.ctxLadderMarginGb` (default 2 GiB).
+  above the guard's shed line plus `guard.ctxLadderMarginGb` (default 8 GiB).
+  - With the earlier 2 GiB margin, a 1M step on Frostburn passed with 0.1 GiB to spare.
+    A release build running at the same time then drove MemAvailable to 4 GiB, and the
+    OOM killer took a llama-server, which is the known trigger for the amdgpu panic.
+  - No step is allowed while the memory guard is in `watch` or `shed`.
   - The extra KV is charged at 2× the GGUF figure (`LADDER_KV_FACTOR`). This was measured
     on Frostburn: Qwen4 costs 36.7 GiB to load at 65,536 and 45.2 GiB at 262,144. That is
     about 39.7 KiB per extra token, against the 20 KiB `kvFootprint` derives. The QSA
     indexer cache and the MTP draft's KV make up the rest.
-  - What this means on Frostburn with Qwen4 loaded at 65k: about 7.5 GiB more for 256k,
-    17.5 GiB for 512k and 37.5 GiB for 1M. The 512k and 1M rungs are for a box with
-    more free memory, such as drakemore with Strata evicted.
+  - What this means with Qwen4 loaded at 65k: about 7.5 GiB more for 256k, 17.5 GiB for
+    512k and 37.5 GiB for 1M. With the shed line at 16 GiB and the 8 GiB margin, 1M needs
+    about 61.5 GiB available. Frostburn rarely has that, so 1M requests normally go to
+    drakemore.
+  - **Strata as reclaimable memory.** On a box where Strata is the exclusive engine, its
+    measured footprint (`hipFootprint`, the MemAvailable drop when it spawned) counts as
+    reclaimable.
+    - A step that fits only without Strata swaps Strata out first, then re-checks real
+      memory, then reloads.
+    - A step that fits beside Strata never swaps it out.
+    - Background work never steps, so it never triggers the swap.
   - A refused rung is logged as `[ctx-ladder] … refused`, and the next rung up is tried.
 - **Step-down.** After 10 idle minutes with nothing reserved, the window returns to the
   base and the KV is freed.

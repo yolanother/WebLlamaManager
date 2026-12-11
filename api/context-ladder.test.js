@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CONTEXT_LADDER_RUNGS, ContextLadder, LADDER_KV_FACTOR, ladderRungs, ladderStepAffordable, estimateRequestDemand, planContextAdmission,
+  CONTEXT_LADDER_RUNGS, ContextLadder, LADDER_KV_FACTOR, MAX_OUTPUT_RESERVATION, ladderRungs, ladderStepAffordable, estimateRequestDemand, planContextAdmission,
 } from './context-ladder.js';
 
 const RUNGS = ladderRungs(65536);
@@ -203,22 +203,32 @@ test('ContextLadder passes the current and candidate window to canAfford', async
 });
 
 test('ContextLadder does not let an absurd max_tokens take the window exclusively', async () => {
-  // Nothing affordable fits a 2M-token budget, so the request reserves the default
-  // output instead of clamping to the whole window and serialising everyone behind it.
+  // A 2M-token budget is charged at most MAX_OUTPUT_RESERVATION, so the request is admitted
+  // beside in-flight work instead of clamping to the whole window and serialising everyone.
   const { ladder, applied } = ladderFixture({ canAfford: () => false });
   const other = await ladder.admit(body(1000));
   let admitted = false;
   const greedy = ladder.admit(body(2_000_000)).then((r) => { admitted = true; return r; });
   await tick();
   assert.equal(admitted, true, 'admitted beside in-flight work');
-  assert.ok(ladder.reserved < 20000, `reserved ${ladder.reserved}`);
+  assert.ok(ladder.reserved <= MAX_OUTPUT_RESERVATION + 2000, `reserved ${ladder.reserved}`);
   (await greedy)(); other();
   assert.deepEqual(applied, []);
 });
 
-test('ContextLadder still honours a large but satisfiable max_tokens by stepping up', async () => {
+test('ContextLadder never steps up for a huge max_tokens alone (Frostburn OOM 2026-12-11)', async () => {
+  // A 7-token prompt asking for 600k output reloaded Qwen4 at 1M and, beside a release
+  // build, drove MemAvailable to 4 GiB and the OOM-killer. Output budget counts up to
+  // MAX_OUTPUT_RESERVATION toward a step; only a genuinely large prompt grows the window.
   const { ladder, applied } = ladderFixture();
-  (await ladder.admit(body(500_000)))();
+  (await ladder.admit(body(600_000)))();
+  assert.deepEqual(applied, []);
+  assert.equal(estimateRequestDemand(body(600_000)).outputTokens, MAX_OUTPUT_RESERVATION);
+});
+
+test('ContextLadder still steps to 1M for a prompt that needs it', async () => {
+  const { ladder, applied } = ladderFixture();
+  (await ladder.admit(body(4096, 2_400_000)))(); // ~600k prompt tokens
   assert.deepEqual(applied, [1048576]);
 });
 
@@ -261,4 +271,18 @@ test('needsOverflow: a queued admission means busy', async () => {
   assert.equal(ladder.needsOverflow(body(10)), true);
   a(); (await waiting)();
   assert.equal(ladder.needsOverflow(body(10)), false);
+});
+
+test('ladderStepAffordable: a step that only fits once the exclusive engine is gone says evict first', () => {
+  const GiB = 2 ** 30;
+  // drakemore with Strata resident: 48 GiB available, 1M needs 37.5 GiB more, floor 24 GiB.
+  const p = { fromCtx: 65536, toCtx: 1048576, perTokenBytes: 20480, availableBytes: 48 * GiB, floorBytes: 24 * GiB };
+  assert.deepEqual(
+    [ladderStepAffordable(p).afford, ladderStepAffordable(p).evictFirst], [false, false], 'nothing to reclaim');
+  const withStrata = ladderStepAffordable({ ...p, reclaimableBytes: 70 * GiB });
+  assert.equal(withStrata.afford, true);
+  assert.equal(withStrata.evictFirst, true);
+  const fitsAlready = ladderStepAffordable({ ...p, toCtx: 262144, reclaimableBytes: 70 * GiB });
+  assert.equal(fitsAlready.evictFirst, false, 'never evict when the step fits beside it');
+  assert.equal(ladderStepAffordable({ ...p, reclaimableBytes: 5 * GiB }).afford, false, 'reclaim too small');
 });
