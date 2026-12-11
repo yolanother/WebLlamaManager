@@ -1,0 +1,66 @@
+# Context ladder: on-demand context window for the Qwen4 worker
+
+Epic T33072811df854, 2026-12-11. Code: `api/context-ladder.js` (planner and
+`ContextLadder` coordinator), wired in `api/server.js`.
+
+## Why
+
+Qwen4-35B-A3B (`ggml-org_Qwen4-35B-A3B-GGUF`, served as `default-medium` and as the
+duo worker) is trained to 1,048,576 tokens. Its KV cache costs about 20 KiB per
+token. Running it at 1M all the time would hold about 20 GiB of KV that almost no
+request uses. Running it at 65,536 failed on 2026-12-11 between 09:03 and 09:35Z:
+
+- Headless `claude -p` calls asked for `max_tokens: 32000`.
+- Four of them shared the 65,536-token unified KV of a 4-slot child and filled it.
+- The MTP draft decoder crashed two of those tasks.
+- The memory guard then unloaded both models.
+- The clients had already aborted, but generation kept running, because
+  `/v1/messages` never passed an abort signal.
+
+## Behaviour
+
+- **Rungs.** The base is the worker's configured preset `ctx-size` (65,536 today). The
+  rungs above it are 262,144, 524,288 and 1,048,576.
+- **Reservation.** Every local request to the worker, and every duo worker step, reserves
+  its prompt estimate plus its output reservation before it queues.
+  - The prompt estimate is the request JSON length divided by 4. Media in a `data:` URL
+    or a `data` field counts as 1,500 tokens each, not its byte length.
+  - The output reservation is `max_tokens`, `max_completion_tokens` or
+    `max_output_tokens`. When none is set it is 8,192.
+- **Headroom.** Only 90% of a window can be reserved. The KV never runs full, which keeps
+  the MTP draft out of the state that crashed it. The engine cannot switch MTP off per
+  request (`--spec-type` is fixed at load), so the headroom is the guard.
+- **Admission order:**
+  1. If the request fits beside the work already in flight, it is served.
+  2. If it fits alone but not beside the in-flight work, it waits. A step-up would also
+     have to drain the in-flight work, so waiting is never worse.
+  3. If it does not fit even alone, the ladder drains the in-flight work. It then rewrites
+     the worker's preset `ctx-size` and calls the router's `GET /models?reload=1`. The
+     router unloads only the changed child, which respawns at the new window on its next
+     request. Other models and the router stay up.
+  4. If no affordable rung fits, the reservation is clamped to the whole current window.
+     The request then runs alone.
+- **FIFO.** Admission is first-in, first-out, so a waiting large request is not starved by
+  small ones that arrive after it.
+- **Memory check.** A step is allowed only if MemAvailable minus the extra KV stays at or
+  above the guard's shed line plus `guard.ctxLadderMarginGb` (default 4 GiB).
+  - The extra KV is charged from the GGUF at 1.25×. The extra 0.25 covers the MTP draft's
+    one-layer KV and the QSA indexer, which `kvFootprint` does not count.
+  - A refused rung is logged as `[ctx-ladder] … refused`, and the next rung up is tried.
+- **Step-down.** After 10 idle minutes with nothing reserved, the window returns to the
+  base and the KV is freed.
+- **Where it is active.** The ladder runs only in router mode, and only when the default
+  context lives in the preset (`resolveContextMode() === 'preset'`). A router CLI
+  `--ctx-size` overrides every preset section, so the ladder turns itself off in that case.
+- **Logs.** Look for `[ctx-ladder] ggml-org_Qwen4-35B-A3B-GGUF: context 65536 -> 262144 …`
+  in the system log.
+
+## Limits
+
+- The prompt estimate is a heuristic, not an exact count; the 10% headroom absorbs its
+  error.
+- A step-up waits for every in-flight request to finish, and those can be long
+  generations.
+- The duo planner still caps the duo chain's usable window at 262,144
+  (`resolveQwen4WorkerContext`). The ladder lifts only the worker's own window.
+- Ladder state does not survive a manager restart. It starts again at the base.

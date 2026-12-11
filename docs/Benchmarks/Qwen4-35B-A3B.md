@@ -31,7 +31,10 @@ renamed after verification.
   active, and about 3B active parameters.
 - KV cache is about 20 KiB per token. The trained context is 1,048,576 tokens. The
   duo worker asks for 262,144, the planner's window, because a larger window would
-  only spend about 15 GiB more KV that the chain cannot use.
+  only spend about 15 GiB more KV that the chain cannot use. Since 2026-12-11 the
+  worker serves at its configured window (65,536) and steps up to 256k, 512k and
+  1M only when a request needs it. See
+  [Context ladder](../Designs/ContextLadder.md).
 - It has a per-layer n-gram embedding table of about 20B rows, about 12 GiB at
   IQ4_NL. This table is the memory lever covered below.
 - The chat template accepts only the reasoning efforts `xhigh`, `high`, `low` and
