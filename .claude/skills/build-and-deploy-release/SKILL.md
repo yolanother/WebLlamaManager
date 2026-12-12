@@ -474,12 +474,12 @@ curl -fsS "$BASE/apt/dists/noble/InRelease" | gpg --verify - 2>&1 | grep -i 'goo
 
 # ISO supports range requests (206) so the browser/apt can resume — find the ISO URL
 # from the downloads manifest, then:
-ISO_URL="$BASE/images/<iso-name>.iso"           # from the manifest / images snapshot
+ISO_URL="$BASE/downloads/<iso-name>.iso"        # served under /downloads/ (/images/ 404s)
 curl -sS -o /dev/null -w '%{http_code}\n' -r 0-1023 "$ISO_URL"    # expect 206
 
 # Checksums verify end to end.
-curl -fsSO "$BASE/images/SHA256SUMS"
-curl -fsSO "$BASE/images/SHA256SUMS.asc"
+curl -fsSO "$BASE/downloads/SHA256SUMS"
+curl -fsSO "$BASE/downloads/SHA256SUMS.asc"
 gpg --verify SHA256SUMS.asc SHA256SUMS
 ```
 
