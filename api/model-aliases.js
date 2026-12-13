@@ -12,6 +12,10 @@
 // per-backend `modelMapping` glob resolver formerly inline in `api/server.js`, unifying
 // local models, local llama/ds4 presets, and remote backend models behind one name.
 //
+// It also picks the stand-in for Claude Code's built-in `claude-*` model ids on this offline
+// gateway (`claudeStandIn`): a resident local chat model, so auto mode's safety checks never
+// trigger a load or memory swap.
+//
 // Pure and synchronous: the world (local models, presets, residency, per-backend model
 // lists) arrives through the injected `inventory`, and the only import is the engine
 // classifier. That is what makes routing unit-testable, mirroring `api/resource-guard.js`.
@@ -428,4 +432,32 @@ export function aliasListEntries(config, nowSeconds, contextByModelId = null) {
     });
   }
   return entries;
+}
+
+/** Claude Code's built-in model ids (`claude-sonnet-5`, `claude-haiku-5-5`, ...). */
+const CLAUDE_MODEL_NAME = /^claude-/i;
+
+// ponytail: name heuristic for resident models that cannot answer a chat turn; replace with a capability flag if one appears.
+const NON_CHAT_MODEL = /embed|bge|rerank|assistant|draft/i;
+
+/**
+ * Pick the local model that answers a `claude-*` request this gateway cannot serve.
+ *
+ * Claude Code sends its own built-in Claude model ids for side work such as auto mode's
+ * safety checks. On an offline gateway those names match nothing, so the request would fail
+ * and the action would be denied. Instead, serve the request with a model that is already
+ * loaded, so it never triggers a load or memory swap: the preferred model if resident, else
+ * any other resident chat model, else the preferred model cold.
+ *
+ * @param {unknown} name the model name exactly as the client sent it.
+ * @param {{known?: string[], preferred?: (string|null), resident?: string[]}} [options]
+ *   known: real local model names (a real `claude-*` model is never replaced);
+ *   preferred: the concrete model to favour and fall back to, or null for no fallback;
+ *   resident: models loaded right now, in priority order.
+ * @returns {string|null} the concrete model to serve, or null to leave the request unchanged.
+ */
+export function claudeStandIn(name, { known = [], preferred = null, resident = [] } = {}) {
+  if (typeof name !== 'string' || !CLAUDE_MODEL_NAME.test(name) || known.includes(name)) return null;
+  if (preferred && resident.includes(preferred)) return preferred;
+  return resident.find(m => typeof m === 'string' && !NON_CHAT_MODEL.test(m)) ?? preferred ?? null;
 }

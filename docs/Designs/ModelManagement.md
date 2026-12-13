@@ -29,6 +29,29 @@ let currentMode = 'router';
 let currentPreset = null;
 ```
 
+### Claude Code's built-in `claude-*` model names
+
+Claude Code can run fully offline against this server: point `ANTHROPIC_BASE_URL` at it and
+set `ANTHROPIC_MODEL=default-medium`. Even so, Claude Code still sends some side requests
+under its own built-in Claude model ids, such as auto mode's safety checks on
+`claude-sonnet-5`. No Anthropic upstream exists here, so those requests used to fail with
+`model not found` and auto mode denied the action.
+
+`resolveRequestModel` now gives any `claude-*` name that is neither a configured alias nor a
+real local model a local stand-in (`claudeStandIn` in `api/model-aliases.js`):
+
+1. `default-medium`'s local model (Qwen4), if it is loaded.
+2. Otherwise any other loaded chat model, such as Strata's preset. Embedding, reranker and
+   drafter models are skipped by name.
+3. Otherwise `default-medium`'s local model, loaded cold.
+
+A loaded model always wins, so a safety check never triggers a model load or memory swap.
+The safety check is judged by that local model, not by Anthropic's server-side review. This
+is deliberate: the offline mode must never reach Anthropic. A request must reach
+Anthropic's API for Anthropic's no-charge auto-mode review, so Claude Code reports these
+sessions as ineligible for it. After 16 Feb 2027 Claude Code stops sending its own safety
+checks in such sessions, and auto mode then asks first or refuses.
+
 ### Exact Desired-Model Residency
 
 Operators can declare exact concrete model identifiers that must remain loaded

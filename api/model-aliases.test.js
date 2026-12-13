@@ -20,7 +20,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RESERVED_ALIAS_NAMES, BIG_ALIAS, SMALL_ALIAS, SMART_DOMAINS,
-  expandGlob, resolveAliasCandidates, partitionByWarmth, validateAlias, aliasListEntries
+  expandGlob, resolveAliasCandidates, partitionByWarmth, validateAlias, aliasListEntries, claudeStandIn
 } from './model-aliases.js';
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -641,4 +641,32 @@ test('aliasListEntries marks smart aliases', () => {
   } }, 1);
   assert.equal(rows.find(r => r.id === 's').owned_by, 'smart-alias');
   assert.equal(rows.find(r => r.id === 'f').owned_by, 'llamacpp');
+});
+
+// ── claudeStandIn: Claude Code's built-in claude-* names on an offline gateway ──
+
+const QWEN4 = 'ggml-org_Qwen4-35B-A3B-GGUF';
+
+test('claudeStandIn: a claude-* name is served by the preferred model when it is resident', () => {
+  assert.equal(claudeStandIn('claude-sonnet-5', { preferred: QWEN4, resident: ['strata-x', QWEN4] }), QWEN4);
+});
+
+test('claudeStandIn: otherwise by another resident chat model, so nothing new loads', () => {
+  assert.equal(claudeStandIn('claude-haiku-5-5', { preferred: QWEN4, resident: ['strata-x'] }), 'strata-x');
+});
+
+test('claudeStandIn: resident embedding, reranker and drafter models are never chosen', () => {
+  const resident = ['Qwen_Qwen3-Embedding-0.6B-GGUF', 'gpustack_bge-m3-GGUF', 'google_gemma-4-E2B-it-assistant'];
+  assert.equal(claudeStandIn('claude-sonnet-5', { preferred: QWEN4, resident }), QWEN4);
+});
+
+test('claudeStandIn: with nothing usable resident it falls back to the preferred model', () => {
+  assert.equal(claudeStandIn('claude-opus-5-5', { preferred: QWEN4, resident: [] }), QWEN4);
+});
+
+test('claudeStandIn: leaves non-claude names, real local models and an unset fallback alone', () => {
+  assert.equal(claudeStandIn('gpt-4o', { preferred: QWEN4, resident: [QWEN4] }), null);
+  assert.equal(claudeStandIn('claude-local', { known: ['claude-local'], preferred: QWEN4, resident: [QWEN4] }), null);
+  assert.equal(claudeStandIn('claude-sonnet-5', { preferred: null, resident: [] }), null);
+  assert.equal(claudeStandIn(undefined, { preferred: QWEN4, resident: [QWEN4] }), null);
 });

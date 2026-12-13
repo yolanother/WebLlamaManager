@@ -78,7 +78,7 @@ import {
   probeDownstreamQueue, downstreamWaitDecision, createExtendableDeadline,
 } from './downstream-wait.js';
 import {
-  resolveAliasCandidates, partitionByWarmth, validateAlias, aliasListEntries, expandGlob,
+  resolveAliasCandidates, partitionByWarmth, validateAlias, aliasListEntries, expandGlob, claudeStandIn,
   BIG_ALIAS, SMALL_ALIAS, RESERVED_ALIAS_NAMES,
 } from './model-aliases.js';
 import { remoteModelWindows } from './remote-model-windows.js';
@@ -1243,12 +1243,22 @@ function resolveAliasRouting(name) {
  * @param {string} rawModel the model name exactly as the client sent it.
  * @param {AliasRouting|null} [pinned] a smart alias's one-candidate routing that replaces
  *   the table lookup, e.g. from {@link smartRouting}. Omit for the normal table lookup.
+ * An unknown `claude-*` name (Claude Code's built-in side requests) is served by a
+ * resident local model instead, preferring default-medium's — see {@link claudeStandIn}.
+ *
  * @returns {{requestedModel: string, aliasRouting: AliasRouting|null}} the name to serve
  *   locally (unchanged for a non-alias or remote-only alias) and the routing tiers.
  */
 function resolveRequestModel(rawModel, pinned = null) {
   const aliasRouting = pinned ?? (typeof rawModel === 'string' ? resolveAliasRouting(rawModel) : null);
-  return { requestedModel: aliasRouting?.localTarget ?? rawModel, aliasRouting };
+  if (aliasRouting) return { requestedModel: aliasRouting.localTarget ?? rawModel, aliasRouting };
+  // Claude Code's built-in claude-* side requests (auto mode's safety checks) on this offline gateway.
+  const standIn = claudeStandIn(rawModel, {
+    known: localModelNames(),
+    preferred: resolveAliasRouting('default-medium')?.localTarget ?? null,
+    resident: buildAliasInventory().residentModels,
+  });
+  return { requestedModel: standIn ?? rawModel, aliasRouting: null };
 }
 
 /**
