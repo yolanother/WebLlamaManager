@@ -9,7 +9,7 @@ views show each rate, time to first token, and speculative draft acceptance.
 
 | View | API field | Unit | Meaning |
 |---|---|---|---|
-| Prefill vs decode | See phase comparison below | tokens/second | Compares the two rates reported by the engine for each request |
+| Prefill vs decode | `promptTps`, `measuredDecodeTps` | tokens/second | Compares the two rates reported by the engine for each request |
 | Decode tok/s | `decodeTps` | generated tokens/second | llama.cpp `predicted_per_second`, or the Manager's completion-token/wall-time fallback when engine timings are unavailable |
 | Prompt tok/s | `promptTps` | prompt tokens/second | llama.cpp `prompt_per_second`; unavailable for historical or remote rows that did not report it |
 | TTFT | `ttftMs` | milliseconds | engine-reported prompt/prefill time; this is not queue wait |
@@ -99,7 +99,8 @@ llm request GET /api/analytics/request-series \
 `window` accepts `24h`, `7d`, `30d`, or `all`; an unknown value safely falls back
 to `all`. `model` is an optional exact stored model key. The response contains
 chronological `points` plus `models` and `workloads` metadata for dashboard
-filters. The older `/api/analytics/request-stats` aggregate/table contract is
+filters. The placement fields `instanceId` and `gpuDevices` are nullable.
+The older `/api/analytics/request-stats` aggregate/table contract is
 unchanged.
 
 To read another Manager from the same dashboard API, add
@@ -119,9 +120,9 @@ own data with a bounded timeout.
 Choose a model and scenario, then select a comparison or single-metric chart.
 Use the chronological table for exact values and scenario labels.
 
-For new requests served by local llama.cpp, the instance filter narrows the
-history to a model runtime, and the GPU filter narrows it to confirmed device
-placements. Historical samples and forwarded requests without placement
+For new requests served by local llama.cpp, **Model instance (launcher)**
+filters by the model and its serving launcher. The GPU filter narrows the
+history to confirmed device placements. Historical samples and forwarded requests without placement
 evidence remain available in the unfiltered history. A multi-GPU placement
 appears as a group with the throughput of the whole request. Use the individual
 GPU resource charts to inspect device utilization, power, memory, and temperature.
