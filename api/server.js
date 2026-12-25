@@ -8,7 +8,7 @@
 // here), manages models and configuration, and
 // persists operational analytics, including distinct per-request decode,
 // prefill, first-token, cache, workload, and speculative-decoding evidence. It also
-// retrieves generation history from configured peers for the dashboard.
+// retrieves generation history and model performance summaries from configured peers.
 // Mutable resources are resolved through the
 // package-safe runtime path contract so installed application files stay immutable.
 // Engine shutdown is ownership-scoped so passive secondary manager instances
@@ -12547,6 +12547,27 @@ app.get('/api/analytics/history', (req, res) => {
 });
 
 // Get crash event history
+/**
+ * Fetch node-local analytics at a fixed management path on a configured backend.
+ * @param {Object} backend A configured, enabled and tested backend.
+ * @param {string} path The manager analytics path.
+ * @param {Object} query Local analytics filters to forward.
+ * @returns {Promise<Object>} The peer response, or a rejection if unavailable.
+ */
+async function fetchBackendAnalytics(backend, path, query = {}) {
+  const endpoint = new URL(path, backend.url);
+  if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('Unsupported peer protocol');
+  endpoint.search = new URLSearchParams(query).toString();
+  const apiKey = backend.apiKeyEnvVar ? process.env[backend.apiKeyEnvVar] : null;
+  const response = await fetch(endpoint, {
+    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+    redirect: 'error',
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!response.ok) throw new Error('Peer analytics unavailable');
+  return response.json();
+}
+
 // Per-model performance breakdown across 24h / 7d / 30d / all-time windows.
 // Aggregates analyticsHistory minute records via request-count-weighted average
 // of the per-model tok/s map (mtps) using mc (per-model request counts).
@@ -12569,7 +12590,7 @@ app.get('/api/analytics/history', (req, res) => {
 //     ]
 //   }
 // Sorted by 24h tps desc, falling back to all-time tps when the 24h window is empty.
-app.get('/api/analytics/models', (req, res) => {
+app.get('/api/analytics/models', async (req, res) => {
   const now = Date.now();
   const windows = {
     '24h': 24 * 3600000,
@@ -12600,7 +12621,7 @@ app.get('/api/analytics/models', (req, res) => {
     }
   }
 
-  const result = Object.entries(models).map(([name, agg]) => {
+  let result = Object.entries(models).map(([name, agg]) => {
     const slashIdx = name.indexOf('/');
     const isRemote = slashIdx > 0;
     const backend = isRemote ? name.slice(0, slashIdx) : null;
@@ -12614,6 +12635,32 @@ app.get('/api/analytics/models', (req, res) => {
     }
     return { name, backend, isRemote, model: displayModel, windows: windowsOut };
   });
+
+  if (req.query.fleet === '1') {
+    const peers = (config.backends?.directory || []).filter(backend => backend.enabled && backend.tested);
+    const history = await Promise.allSettled(peers.map(async backend => {
+      const payload = await fetchBackendAnalytics(backend, '/api/analytics/models');
+      if (!Array.isArray(payload?.models)) throw new Error('Invalid peer model analytics');
+      return payload.models.filter(row => row?.isRemote === false && row.backend == null).map(row => {
+        if (typeof row.model !== 'string' || !row.model) throw new Error('Invalid peer model name');
+        const modelWindows = Object.fromEntries(Object.keys(windows).map(key => {
+          const value = row.windows?.[key];
+          if (!Number.isFinite(value?.tps) || !Number.isFinite(value?.requests)) {
+            throw new Error('Invalid peer performance window');
+          }
+          return [key, { tps: value.tps, requests: value.requests }];
+        }));
+        return { name: `${backend.name}/${row.model}`, backend: backend.name,
+          isRemote: true, model: row.model, windows: modelWindows };
+      });
+    }));
+    const replacementRows = new Map();
+    history.forEach((entry, index) => {
+      if (entry.status === 'fulfilled') replacementRows.set(peers[index].name, entry.value);
+    });
+    result = result.filter(row => !replacementRows.has(row.backend))
+      .concat([...replacementRows.values()].flat());
+  }
 
   result.sort((a, b) => {
     const at = a.windows['24h'].tps || a.windows.all.tps;
@@ -12654,18 +12701,8 @@ app.get('/api/analytics/request-series', async (req, res) => {
   if (!backend) return res.status(404).json({ error: 'Analytics peer not found' });
 
   try {
-    const endpoint = new URL('/api/analytics/request-series', backend.url);
-    if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('Unsupported peer protocol');
-    endpoint.searchParams.set('window', window);
-    if (model) endpoint.searchParams.set('model', model);
-    const apiKey = backend.apiKeyEnvVar ? process.env[backend.apiKeyEnvVar] : null;
-    const response = await fetch(endpoint, {
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-      redirect: 'error',
-      signal: AbortSignal.timeout(3000),
-    });
-    if (!response.ok) throw new Error('Peer analytics unavailable');
-    const series = await response.json();
+    const series = await fetchBackendAnalytics(backend, '/api/analytics/request-series',
+      model ? { window, model } : { window });
     if (typeof series?.window !== 'string' || !Array.isArray(series.models)
       || !Array.isArray(series.workloads) || !Array.isArray(series.points)) {
       throw new Error('Invalid peer analytics response');

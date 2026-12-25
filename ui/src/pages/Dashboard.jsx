@@ -4,7 +4,7 @@
 //
 // Renders the glass bento landing view and kiosk dashboard, including live
 // resource, request, model, and historical analytics views, including distinct
-// per-model decode, prompt, first-token, and speculative-decoding histories from this node or a configured peer.
+// per-model decode, prompt, first-token, and speculative-decoding histories, and fleet model performance.
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
@@ -299,7 +299,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
 
   const fetchModelBreakdown = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/analytics/models`);
+      const res = await fetch(`${API_BASE}/analytics/models?fleet=1`);
       setJsonStateIfChanged(setModelBreakdown, modelBreakdownJsonRef, await res.json());
     } catch (err) {
       console.error('Failed to fetch model breakdown:', err);
