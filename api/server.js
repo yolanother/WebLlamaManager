@@ -8,7 +8,7 @@
 // here), manages models and configuration, and
 // persists operational analytics, including distinct per-request decode,
 // prefill, first-token, cache, workload, and speculative-decoding evidence. It also
-// retrieves generation history and model performance summaries from configured peers.
+// retrieves operational telemetry and generation analytics from configured peers.
 // Mutable resources are resolved through the
 // package-safe runtime path contract so installed application files stay immutable.
 // Engine shutdown is ownership-scoped so passive secondary manager instances
@@ -12567,6 +12567,52 @@ async function fetchBackendAnalytics(backend, path, query = {}) {
   if (!response.ok) throw new Error('Peer analytics unavailable');
   return response.json();
 }
+
+// Dashboard peer metrics are local-only and expose no generic proxy path.
+const peerAnalyticsMetrics = new Map([
+  ['stats', ['/api/stats', []]],
+  ['live', ['/api/analytics', ['minutes']]],
+  ['history', ['/api/analytics/history', ['range']]],
+  ['crashes', ['/api/analytics/crashes', ['range']]],
+  ['request-stats', ['/api/analytics/request-stats', ['window']]],
+  ['request-series', ['/api/analytics/request-series', ['window', 'model']]],
+]);
+
+app.get('/api/analytics/peers', async (req, res) => {
+  const backends = (config.backends?.directory || []).filter(backend => backend.enabled && backend.tested);
+  const peers = await Promise.all(backends.map(async ({ id, name, ...backend }) => {
+    try {
+      const stats = await fetchBackendAnalytics(backend, '/api/stats');
+      if (!stats?.cpu || !stats?.queue) return { id, name, stats: null };
+      const { gpu, cpu, activeModel, queue, guard, context } = stats;
+      return { id, name, stats: { gpu, cpu, activeModel, queue, guard, context } };
+    } catch {
+      return { id, name, stats: null };
+    }
+  }));
+  res.json({ peers, localName: describeNodeIdentity().name });
+});
+
+app.get('/api/analytics/peer/:id/:metric', async (req, res) => {
+  const metric = peerAnalyticsMetrics.get(req.params.metric);
+  const backend = config.backends?.directory?.find(
+    entry => entry.id === req.params.id && entry.enabled && entry.tested
+  );
+  if (!metric || !backend) return res.status(404).json({ error: 'Analytics peer or metric not found' });
+
+  const [path, allowed] = metric;
+  const query = Object.fromEntries(allowed.filter(key => typeof req.query[key] === 'string')
+    .map(key => [key, req.query[key]]));
+  try {
+    const data = await fetchBackendAnalytics(backend, path, query);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('Invalid peer analytics response');
+    }
+    return res.json(data);
+  } catch {
+    return res.status(502).json({ error: 'Peer analytics are unavailable' });
+  }
+});
 
 // Per-model performance breakdown across 24h / 7d / 30d / all-time windows.
 // Aggregates analyticsHistory minute records via request-count-weighted average

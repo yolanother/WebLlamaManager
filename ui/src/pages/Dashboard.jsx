@@ -4,7 +4,7 @@
 //
 // Renders the glass bento landing view and kiosk dashboard, including live
 // resource, request, model, and historical analytics views, including distinct
-// per-model decode, prompt, first-token, and speculative-decoding histories, and fleet model performance.
+// per-model decode, prompt, first-token, and speculative-decoding histories, fleet model performance, and selectable node analytics.
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
@@ -245,6 +245,14 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
   const [requestStatsWindow, setRequestStatsWindow] = useState('24h');
   const [performancePeer, setPerformancePeer] = useState('');
   const [performancePeers, setPerformancePeers] = useState([]);
+  const [localPerformanceName, setLocalPerformanceName] = useState('This node');
+  const [performanceError, setPerformanceError] = useState('');
+  const performanceGeneration = useRef(0);
+  const selectedPerformancePeer = performancePeers.find(peer => peer.id === performancePeer);
+  const performanceName = performancePeer
+    ? selectedPerformancePeer?.name || 'Unavailable node'
+    : localPerformanceName;
+  const performanceStats = performancePeer ? selectedPerformancePeer?.stats : stats;
   const performancePeersJsonRef = useRef(JSON.stringify([]));
   const requestSeriesFetchId = useRef(0);
   const [requestSeries, setRequestSeries] = useState(null);
@@ -287,15 +295,30 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
     }
   }, []);
 
+  const getPerformanceMetric = useCallback(async (metric, query) => {
+    const localPath = metric === 'live' ? '/analytics' : `/analytics/${metric}`;
+    const path = performancePeer
+      ? `/analytics/peer/${encodeURIComponent(performancePeer)}/${metric}`
+      : localPath;
+    const res = await fetch(`${API_BASE}${path}?${new URLSearchParams(query)}`);
+    if (!res.ok) throw new Error(`Analytics returned HTTP ${res.status}`);
+    return res.json();
+  }, [performancePeer]);
+
   const fetchAnalytics = useCallback(async () => {
+    const generation = performanceGeneration.current;
     try {
-      const res = await fetch(`${API_BASE}/analytics?minutes=5`);
-      const data = await res.json();
+      const data = await getPerformanceMetric('live', { minutes: 5 });
+      if (generation !== performanceGeneration.current) return;
       setJsonStateIfChanged(setAnalytics, analyticsJsonRef, data);
+      setPerformanceError('');
     } catch (err) {
+      if (generation !== performanceGeneration.current) return;
+      setJsonStateIfChanged(setAnalytics, analyticsJsonRef, null);
+      setPerformanceError('Live analytics are temporarily unavailable.');
       console.error('Failed to fetch analytics:', err);
     }
-  }, []);
+  }, [getPerformanceMetric]);
 
   const fetchModelBreakdown = useCallback(async () => {
     try {
@@ -307,23 +330,29 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
   }, []);
 
   const fetchRequestStats = useCallback(async () => {
+    const generation = performanceGeneration.current;
     try {
-      const res = await fetch(`${API_BASE}/analytics/request-stats?window=${requestStatsWindow}`);
-      setJsonStateIfChanged(setRequestStats, requestStatsJsonRef, await res.json());
+      const data = await getPerformanceMetric('request-stats', { window: requestStatsWindow });
+      if (generation === performanceGeneration.current) {
+        setJsonStateIfChanged(setRequestStats, requestStatsJsonRef, data);
+      }
     } catch (err) {
+      if (generation !== performanceGeneration.current) return;
+      setJsonStateIfChanged(setRequestStats, requestStatsJsonRef, null);
       console.error('Failed to fetch request stats:', err);
     }
-  }, [requestStatsWindow]);
+  }, [getPerformanceMetric, requestStatsWindow]);
 
   const fetchPerformancePeers = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/backends`);
-      if (!res.ok) return;
-      const { backends } = await res.json();
-      const peers = backends.filter(backend => backend.enabled && backend.tested)
-        .map(({ id, name }) => ({ id, name }));
+      const res = await fetch(`${API_BASE}/analytics/peers`);
+      if (!res.ok) throw new Error(`Node summaries returned HTTP ${res.status}`);
+      const { peers, localName } = await res.json();
       setJsonStateIfChanged(setPerformancePeers, performancePeersJsonRef, peers);
+      if (localName) setLocalPerformanceName(localName);
     } catch (err) {
+      setPerformancePeers(peers => peers.map(peer => ({ ...peer, stats: null })));
+      performancePeersJsonRef.current = null;
       console.error('Failed to fetch performance peers:', err);
     }
   }, []);
@@ -333,11 +362,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
     setRequestSeriesLoading(true);
     setRequestSeriesError('');
     try {
-      const query = new URLSearchParams({ window: requestStatsWindow });
-      if (performancePeer) query.set('peer', performancePeer);
-      const res = await fetch(`${API_BASE}/analytics/request-series?${query}`);
-      if (!res.ok) throw new Error(`Performance history returned HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await getPerformanceMetric('request-series', { window: requestStatsWindow });
       if (fetchId === requestSeriesFetchId.current) {
         setJsonStateIfChanged(setRequestSeries, requestSeriesJsonRef, data);
       }
@@ -349,29 +374,39 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
     } finally {
       if (fetchId === requestSeriesFetchId.current) setRequestSeriesLoading(false);
     }
-  }, [requestStatsWindow, performancePeer]);
+  }, [getPerformanceMetric, requestStatsWindow]);
 
   const fetchHistory = useCallback(async () => {
-    try {
-      const [histRes, crashRes] = await Promise.all([
-        fetch(`${API_BASE}/analytics/history?range=${historyRange}`),
-        fetch(`${API_BASE}/analytics/crashes?range=${historyRange}`)
-      ]);
-      setJsonStateIfChanged(setHistoryData, historyJsonRef, await histRes.json());
-      setJsonStateIfChanged(setCrashData, crashJsonRef, await crashRes.json());
-    } catch (err) {
-      console.error('Failed to fetch history:', err);
-    }
-  }, [historyRange]);
+    const generation = performanceGeneration.current;
+    const [history, crashes] = await Promise.allSettled([
+      getPerformanceMetric('history', { range: historyRange }),
+      getPerformanceMetric('crashes', { range: historyRange }),
+    ]);
+    if (generation !== performanceGeneration.current) return;
+    setJsonStateIfChanged(setHistoryData, historyJsonRef, history.status === 'fulfilled' ? history.value : null);
+    setJsonStateIfChanged(setCrashData, crashJsonRef, crashes.status === 'fulfilled' ? crashes.value : null);
+  }, [getPerformanceMetric, historyRange]);
+
+  const selectPerformancePeer = event => {
+    performanceGeneration.current++;
+    requestSeriesFetchId.current++;
+    setRequestSeriesLoading(true);
+    setRequestSeriesError('');
+    setPerformanceError('');
+    setJsonStateIfChanged(setAnalytics, analyticsJsonRef, null);
+    setJsonStateIfChanged(setHistoryData, historyJsonRef, null);
+    setJsonStateIfChanged(setCrashData, crashJsonRef, null);
+    setJsonStateIfChanged(setRequestStats, requestStatsJsonRef, null);
+    setJsonStateIfChanged(setRequestSeries, requestSeriesJsonRef, null);
+    setPerformancePeer(event.target.value);
+  };
 
   useVisiblePolling(fetchModels, 10000);
-  useVisiblePolling(fetchAnalytics, 5000);
-  useVisiblePolling(fetchHistory, 60000, { refreshKey: historyRange });
-  // Breakdown aggregates the full analytics history file — refresh slowly.
+  useVisiblePolling(fetchAnalytics, 5000, { refreshKey: performancePeer });
+  useVisiblePolling(fetchHistory, 60000, { refreshKey: `${historyRange}:${performancePeer}` });
   useVisiblePolling(fetchModelBreakdown, 30000);
-  // Request stats aggregate the per-request store — equally slow refresh.
-  useVisiblePolling(fetchRequestStats, 30000, { refreshKey: requestStatsWindow });
-  useVisiblePolling(fetchPerformancePeers, 30000);
+  useVisiblePolling(fetchRequestStats, 30000, { refreshKey: `${requestStatsWindow}:${performancePeer}` });
+  useVisiblePolling(fetchPerformancePeers, 5000);
   useVisiblePolling(fetchRequestSeries, 30000, { refreshKey: `${requestStatsWindow}:${performancePeer}` });
 
   // Fullscreen mode
@@ -862,25 +897,26 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
               </div>
             </div>
           </div>
+          <h3>Performance Analytics · {performanceName}</h3>
           <div className="fullscreen-charts-grid">
             <div className="chart-card glass-panel">
               <h4>Temperature <span className="chart-value">
-                <span style={{ color: severityColor(sensorSeverity(stats?.gpu?.temperature, stats?.guard)) }}>GPU: {stats?.gpu?.temperature?.toFixed(0) || 0}°C</span>
-                {stats?.cpu?.temperature ? <> / <span style={{ color: severityColor(sensorSeverity(stats.cpu.temperature, stats?.guard)) }}>CPU: {stats.cpu.temperature}°C</span></> : ''}
+                <span style={{ color: severityColor(sensorSeverity(performanceStats?.gpu?.temperature, performanceStats?.guard)) }}>GPU: {performanceStats?.gpu?.temperature?.toFixed(0) || 0}°C</span>
+                {performanceStats?.cpu?.temperature ? <> / <span style={{ color: severityColor(sensorSeverity(performanceStats.cpu.temperature, performanceStats?.guard)) }}>CPU: {performanceStats.cpu.temperature}°C</span></> : ''}
               </span></h4>
               <MemoTemperatureChart data={analytics?.temperature || []} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
-              <h4>GPU / CPU Usage <span className="chart-value">GPU: {stats?.gpu?.usage?.toFixed(0) || 0}%{stats?.cpu?.usage != null ? ` / CPU: ${stats.cpu.usage.toFixed(0)}%` : ''}</span></h4>
+              <h4>GPU / CPU Usage <span className="chart-value">GPU: {performanceStats?.gpu?.usage?.toFixed(0) || 0}%{performanceStats?.cpu?.usage != null ? ` / CPU: ${performanceStats.cpu.usage.toFixed(0)}%` : ''}</span></h4>
               <MemoUsageChart data={analytics?.usage || []} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
-              <h4>Power <span className="chart-value">{stats?.gpu?.power?.toFixed(0) || 0} W</span></h4>
+              <h4>Power <span className="chart-value">{performanceStats?.gpu?.power?.toFixed(0) || 0} W</span></h4>
               <MemoPowerChart data={analytics?.power || []} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
-              <h4>Memory <span className="chart-value">{stats?.gpu?.isAPU ? `GTT: ${stats?.gpu?.gtt?.usage?.toFixed(0) || 0}%` : `VRAM: ${stats?.gpu?.vram?.usage?.toFixed(0) || 0}%`}</span></h4>
-              <MemoMemoryChart data={analytics?.memory || []} primaryKey={stats?.gpu?.isAPU ? 'gtt' : 'vram'} height={200} gpuSeries={analytics?.gpuSeries || []} />
+              <h4>Memory <span className="chart-value">{performanceStats?.gpu?.isAPU ? `GTT: ${performanceStats?.gpu?.gtt?.usage?.toFixed(0) || 0}%` : `VRAM: ${performanceStats?.gpu?.vram?.usage?.toFixed(0) || 0}%`}</span></h4>
+              <MemoMemoryChart data={analytics?.memory || []} primaryKey={performanceStats?.gpu?.isAPU ? 'gtt' : 'vram'} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
               <h4>Generation Speed <span className="chart-value">{analytics?.tokenStats?.averageTokensPerSecond?.toFixed(1) || 0} tok/s</span></h4>
@@ -892,11 +928,11 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
 
         {/* Page 2: All historical charts */}
         {fullscreenPage === 1 && (
-        <MemoizedRenderBoundary dependencies={[historyData, historyRange]}>
+        <MemoizedRenderBoundary dependencies={[historyData, historyRange, performanceName]}>
         <div className="fullscreen-page active">
           <div className="fullscreen-top-bar">
             <div className="fullscreen-history-header">
-              <h3>Historical Analytics</h3>
+              <h3>Historical Analytics · {performanceName}</h3>
               <TimeRangeSelector value={historyRange} onChange={setHistoryRange} />
             </div>
             {historyData?.summary && (
@@ -1665,15 +1701,42 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
 
       {/* Analytics Charts */}
       <section className="dashboard-section analytics-section">
-        <h3>Performance Analytics (5 min)</h3>
+        <div className="token-stats-grid">
+          {[{ id: '', name: localPerformanceName, stats }, ...performancePeers].map(node => (
+            <div className="token-stat-card glass-panel" key={node.id || 'local'}>
+              <div className="token-stat-label">{node.name}</div>
+              {node.stats ? (
+                <>
+                  <strong>{node.stats.activeModel ? formatModelName({ id: node.stats.activeModel }) : 'Idle'}</strong>
+                  <div>GPU {node.stats.gpu?.temperature?.toFixed(0) ?? '—'}°C · CPU {node.stats.cpu?.temperature?.toFixed(0) ?? '—'}°C</div>
+                  <div>{node.stats.queue?.active ?? '—'} active · {node.stats.queue?.pending ?? '—'} pending</div>
+                </>
+              ) : <div>Telemetry unavailable</div>}
+            </div>
+          ))}
+        </div>
+        <div className="section-header-row">
+          <h3>Performance Analytics (5 min) · {performanceName}</h3>
+          {(performancePeers.length > 0 || performancePeer) && (
+            <label>
+              Node{' '}
+              <select value={performancePeer} onChange={selectPerformancePeer}>
+                <option value="">This node</option>
+                {performancePeer && !selectedPerformancePeer && <option value={performancePeer} disabled>Unavailable node</option>}
+                {performancePeers.map(peer => <option key={peer.id} value={peer.id}>{peer.name}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+        {performanceError && <p role="status">{performanceError}</p>}
         <div className="charts-grid">
           {/* Temperature Chart */}
           <div className="chart-card glass-panel">
             <h4>
               Temperature
               <span className="chart-value">
-                <span style={{ color: severityColor(sensorSeverity(stats?.gpu?.temperature, stats?.guard)) }}>GPU: {stats?.gpu?.temperature?.toFixed(0) || 0}°C</span>
-                {stats?.cpu?.temperature ? <> / <span style={{ color: severityColor(sensorSeverity(stats.cpu.temperature, stats?.guard)) }}>CPU: {stats.cpu.temperature}°C</span></> : ''}
+                <span style={{ color: severityColor(sensorSeverity(performanceStats?.gpu?.temperature, performanceStats?.guard)) }}>GPU: {performanceStats?.gpu?.temperature?.toFixed(0) || 0}°C</span>
+                {performanceStats?.cpu?.temperature ? <> / <span style={{ color: severityColor(sensorSeverity(performanceStats.cpu.temperature, performanceStats?.guard)) }}>CPU: {performanceStats.cpu.temperature}°C</span></> : ''}
               </span>
             </h4>
             <MemoTemperatureChart data={analytics?.temperature || []} gpuSeries={analytics?.gpuSeries || []} />
@@ -1698,8 +1761,8 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             <h4>
               GPU / CPU Usage
               <span className="chart-value">
-                GPU: {stats?.gpu?.usage?.toFixed(0) || 0}%
-                {stats?.cpu?.usage != null && ` / CPU: ${stats.cpu.usage.toFixed(0)}%`}
+                GPU: {performanceStats?.gpu?.usage?.toFixed(0) || 0}%
+                {performanceStats?.cpu?.usage != null && ` / CPU: ${performanceStats.cpu.usage.toFixed(0)}%`}
               </span>
             </h4>
             <MemoUsageChart data={analytics?.usage || []} gpuSeries={analytics?.gpuSeries || []} />
@@ -1727,7 +1790,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
           <div className="chart-card glass-panel">
             <h4>
               Power Consumption
-              <span className="chart-value">{stats?.gpu?.power?.toFixed(0) || 0} W</span>
+              <span className="chart-value">{performanceStats?.gpu?.power?.toFixed(0) || 0} W</span>
             </h4>
             <MemoPowerChart data={analytics?.power || []} gpuSeries={analytics?.gpuSeries || []} />
             {analytics?.gpuSeries?.length ? (
@@ -1744,15 +1807,15 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             <h4>
               Memory Usage
               <span className="chart-value">
-                {stats?.gpu?.isAPU
-                  ? `GTT: ${stats?.gpu?.gtt?.usage?.toFixed(0) || 0}%`
-                  : `VRAM: ${stats?.gpu?.vram?.usage?.toFixed(0) || 0}%`
+                {performanceStats?.gpu?.isAPU
+                  ? `GTT: ${performanceStats?.gpu?.gtt?.usage?.toFixed(0) || 0}%`
+                  : `VRAM: ${performanceStats?.gpu?.vram?.usage?.toFixed(0) || 0}%`
                 }
               </span>
             </h4>
             <MemoMemoryChart
               data={analytics?.memory || []}
-              primaryKey={stats?.gpu?.isAPU ? 'gtt' : 'vram'}
+              primaryKey={performanceStats?.gpu?.isAPU ? 'gtt' : 'vram'}
               gpuSeries={analytics?.gpuSeries || []}
             />
             <div className="chart-legend">
@@ -1761,7 +1824,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
                 : (
                   <div className="chart-legend-item">
                     <span className="chart-legend-dot vram"></span>
-                    {stats?.gpu?.isAPU ? 'GTT' : 'VRAM'}
+                    {performanceStats?.gpu?.isAPU ? 'GTT' : 'VRAM'}
                   </div>
                 )}
               <div className="chart-legend-item">
@@ -1818,14 +1881,14 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
           {/* Context Usage Chart */}
           <MemoizedRenderBoundary dependencies={[
             analytics?.context,
-            stats?.context?.usedContext,
-            stats?.context?.totalContext,
+            performanceStats?.context?.usedContext,
+            performanceStats?.context?.totalContext,
           ]}>
           <div className="chart-card glass-panel">
             <h4>
               Context Usage
               <span className="chart-value">
-                {(stats?.context?.usedContext || 0).toLocaleString()} / {(stats?.context?.totalContext || 0).toLocaleString()} tokens
+                {(performanceStats?.context?.usedContext || 0).toLocaleString()} / {(performanceStats?.context?.totalContext || 0).toLocaleString()} tokens
               </span>
             </h4>
             <div className="chart-container">
@@ -1858,14 +1921,14 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
           {/* Request Queue Chart */}
           <MemoizedRenderBoundary dependencies={[
             analytics?.queue,
-            stats?.queue?.active,
-            stats?.queue?.pending,
+            performanceStats?.queue?.active,
+            performanceStats?.queue?.pending,
           ]}>
           <div className="chart-card glass-panel">
             <h4>
               Request Queue
               <span className="chart-value">
-                {stats?.queue?.active || 0} active, {stats?.queue?.pending || 0} pending
+                {performanceStats?.queue?.active || 0} active, {performanceStats?.queue?.pending || 0} pending
               </span>
             </h4>
             <div className="chart-container">
@@ -1905,10 +1968,14 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
         requestStats,
         requestStatsWindow,
         historyRange,
+        performanceName,
+        requestSeries,
+        requestSeriesLoading,
+        requestSeriesError,
       ]}>
       <section className="dashboard-section analytics-section">
         <div className="section-header-row">
-          <h3>Historical Analytics</h3>
+          <h3>Historical Analytics · {performanceName}</h3>
           <TimeRangeSelector value={historyRange} onChange={setHistoryRange} />
         </div>
 
@@ -1946,7 +2013,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
         <div className="chart-card-wide glass-panel model-breakdown-card">
           <h4>
             Average tok/s by Time Window
-            <span className="chart-value">all models · weighted by request count</span>
+            <span className="chart-value">fleet models · weighted by request count</span>
           </h4>
           <MemoModelPerformanceBreakdown modelBreakdown={modelBreakdown} />
         </div>
@@ -1968,23 +2035,6 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             Per-model Performance History
             <span className="chart-value">distinct measurements · scenario-aware</span>
           </h4>
-          {(performancePeers.length > 0 || performancePeer) && (
-            <label>
-              Node{' '}
-              <select value={performancePeer} onChange={event => {
-                requestSeriesFetchId.current++;
-                setRequestSeriesLoading(true);
-                setJsonStateIfChanged(setRequestSeries, requestSeriesJsonRef, null);
-                setPerformancePeer(event.target.value);
-              }}>
-                <option value="">This node</option>
-                {performancePeer && !performancePeers.some(peer => peer.id === performancePeer) && (
-                  <option value={performancePeer} disabled>Unavailable node</option>
-                )}
-                {performancePeers.map(peer => <option key={peer.id} value={peer.id}>{peer.name}</option>)}
-              </select>
-            </label>
-          )}
           <MemoModelPerformanceHistory
             requestSeries={requestSeries}
             loading={requestSeriesLoading}
