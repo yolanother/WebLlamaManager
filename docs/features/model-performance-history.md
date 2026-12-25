@@ -63,6 +63,14 @@ A forwarded request can appear in both hosts' per-request histories. These
 graphs show the selected host's own records. The fleet table below uses the
 serving node's counters when available.
 
+## Model Speed Ranking
+
+The Dashboard's **Model Speed Ranking** uses compact, logarithmically scaled
+bars so large differences in throughput remain readable. Labels show the raw
+rate in tokens per second. Rates around 10–150 tok/s are typical reference
+values. The ranking treats history buckets above 10,000 tok/s as corrupt and
+excludes them from this view. Raw history logs retain all recorded buckets.
+
 ## Average tok/s by Time Window
 
 The Analytics table shows Frostburn's local rows alongside rows attributed to
