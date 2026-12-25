@@ -2,14 +2,14 @@
 // Copyright (c) Llama Manager project. Use of this file is governed by the
 // LICENSE file in the repository root.
 //
-// Contains reusable stat cards, progress rings, logarithmic rankings, chart tooltips, per-model
-// performance-history controls, and thermal severity helpers consumed by
-// dashboard-adjacent views.
+// Contains reusable stat cards, progress rings, logarithmic rankings, chart
+// tooltips, inference phase comparison and placement filters, and thermal
+// severity helpers consumed by dashboard-adjacent views.
 
 import React, { useState, useEffect, useRef } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart,
-  BarChart, Bar, Cell
+  BarChart, Bar, Cell, Legend
 } from 'recharts';
 
 // Stats Card Component
@@ -750,7 +750,12 @@ function ModelRequestStatsTable({ requestStats, window, onWindowChange }) {
   );
 }
 
+/** Comparison mode shares a throughput axis for both engine-reported phases. */
+const PHASE_COMPARISON = { key: 'phases', label: 'Prefill vs decode', longLabel: 'Prefill and decode throughput', unit: 'tok/s' };
+
+/** Individual measurements available alongside the phase comparison. */
 const PERFORMANCE_METRICS = [
+  PHASE_COMPARISON,
   { key: 'decodeTps', label: 'Decode tok/s', longLabel: 'Decode throughput', unit: 'tok/s' },
   { key: 'promptTps', label: 'Prompt tok/s', longLabel: 'Prompt throughput', unit: 'tok/s' },
   { key: 'ttftMs', label: 'TTFT', longLabel: 'Time to first token', unit: 'ms' },
@@ -784,7 +789,20 @@ function formatPerformanceTime(timestamp, window) {
 }
 
 /**
- * Render the selected per-request measurement and its scenario evidence.
+ * Label one assigned device or a device group, without dividing request
+ * throughput into individual device rates.
+ *
+ * @param {string[]|null} devices Confirmed device identities.
+ * @returns {string} GPU placement label.
+ */
+function performanceGpuLabel(devices) {
+  if (!devices?.length) return 'GPU placement unavailable';
+  if (devices.length === 1) return `GPU ${devices[0]}`;
+  return `GPU group (${devices.join(' + ')})`;
+}
+
+/**
+ * Render the selected per-request measurements and their scenario evidence.
  *
  * @param {Object} props Recharts tooltip props plus metric metadata.
  * @returns {React.ReactNode} Tooltip content or null when inactive.
@@ -795,10 +813,23 @@ function PerformanceHistoryTooltip({ active, payload, metric }) {
   return (
     <div className="chart-tooltip performance-history-tooltip">
       <div className="chart-tooltip-time">{new Date(point.timestamp).toLocaleString()}</div>
-      <div className="chart-tooltip-row">
-        <span className="chart-tooltip-label">{metric.longLabel}:</span>
-        <span className="chart-tooltip-value">{formatPerformanceValue(point.rawValue, metric.key)}</span>
-      </div>
+      {metric === PHASE_COMPARISON ? (
+        <>
+          <div className="chart-tooltip-row">
+            <span className="chart-tooltip-label">Prefill</span>
+            <span className="chart-tooltip-value">{formatPerformanceValue(point.promptTps, 'promptTps')}</span>
+          </div>
+          <div className="chart-tooltip-row">
+            <span className="chart-tooltip-label">Decode</span>
+            <span className="chart-tooltip-value">{formatPerformanceValue(point.measuredDecodeTps, 'decodeTps')}</span>
+          </div>
+        </>
+      ) : (
+        <div className="chart-tooltip-row">
+          <span className="chart-tooltip-label">{metric.longLabel}</span>
+          <span className="chart-tooltip-value">{formatPerformanceValue(point.rawValue, metric.key)}</span>
+        </div>
+      )}
       <div className="performance-history-labels">
         <span className={`performance-scenario ${point.cacheState}`}>{point.cacheState}</span>
         <span className={`performance-scenario ${point.workload}`}>{point.workload}</span>
@@ -810,7 +841,7 @@ function PerformanceHistoryTooltip({ active, payload, metric }) {
 
 /**
  * Display distinct inference measurements for one model over time with
- * scenario filtering and a chronological table alternative.
+ * comparable phase throughput, runtime/GPU/scenario filtering, and a table alternative.
  *
  * @param {Object} props Component props.
  * @param {Object|null} props.requestSeries API response from request-series.
@@ -820,7 +851,9 @@ function PerformanceHistoryTooltip({ active, payload, metric }) {
  */
 function ModelPerformanceHistory({ requestSeries, loading = false, error = '' }) {
   const [selectedModel, setSelectedModel] = useState('');
-  const [selectedMetric, setSelectedMetric] = useState('decodeTps');
+  const [selectedMetric, setSelectedMetric] = useState(PHASE_COMPARISON.key);
+  const [instance, setInstance] = useState('');
+  const [gpuGroup, setGpuGroup] = useState('');
   const [scenario, setScenario] = useState('all');
   const [view, setView] = useState('chart');
   const models = requestSeries?.models || [];
@@ -829,20 +862,35 @@ function ModelPerformanceHistory({ requestSeries, loading = false, error = '' })
     : (models[0]?.name || '');
   const metric = PERFORMANCE_METRICS.find(item => item.key === selectedMetric) || PERFORMANCE_METRICS[0];
 
-  const filteredPoints = (requestSeries?.points || []).filter(point => {
-    if (point.name !== effectiveModel) return false;
+  const comparePhases = metric === PHASE_COMPARISON;
+  const modelPoints = (requestSeries?.points || []).filter(point => point.name === effectiveModel);
+  const instances = [...new Set(modelPoints.map(point => point.instanceId || 'unavailable'))].sort();
+  const gpuGroups = new Map(modelPoints.map(point => [
+    JSON.stringify(point.gpuDevices || null),
+    performanceGpuLabel(point.gpuDevices),
+  ]));
+  const effectiveInstance = instances.includes(instance) ? instance : '';
+  const effectiveGpuGroup = gpuGroups.has(gpuGroup) ? gpuGroup : '';
+  const filteredPoints = modelPoints.filter(point => {
+    if (effectiveInstance && (point.instanceId || 'unavailable') !== effectiveInstance) return false;
+    if (effectiveGpuGroup && JSON.stringify(point.gpuDevices || null) !== effectiveGpuGroup) return false;
     if (scenario === 'all') return true;
     if (scenario === 'general' || scenario === 'repetition-assisted') return point.workload === scenario;
     return point.cacheState === scenario;
   });
-  const chartPoints = filteredPoints
-    .filter(point => point[selectedMetric] != null)
-    .slice(-500)
-    .map(point => ({
-      ...point,
-      rawValue: point[selectedMetric],
-      value: selectedMetric === 'draftAcceptance' ? point[selectedMetric] * 100 : point[selectedMetric],
-    }));
+  const chartPoints = comparePhases
+    ? filteredPoints.slice(-500)
+    : filteredPoints
+      .filter(point => point[selectedMetric] != null)
+      .slice(-500)
+      .map(point => ({
+        ...point,
+        rawValue: point[selectedMetric],
+        value: selectedMetric === 'draftAcceptance' ? point[selectedMetric] * 100 : point[selectedMetric],
+      }));
+  const chartHasData = comparePhases
+    ? chartPoints.some(point => point.promptTps != null || point.measuredDecodeTps != null)
+    : chartPoints.length > 0;
   const tablePoints = filteredPoints.slice(-100);
 
   if (loading && !requestSeries) {
@@ -860,12 +908,32 @@ function ModelPerformanceHistory({ requestSeries, loading = false, error = '' })
       <div className="performance-history-controls">
         <label className="performance-history-field">
           <span>Model</span>
-          <select value={effectiveModel} onChange={event => setSelectedModel(event.target.value)}>
+          <select value={effectiveModel} onChange={event => {
+            setSelectedModel(event.target.value);
+            setInstance('');
+            setGpuGroup('');
+          }}>
             {models.map(model => (
               <option key={model.name} value={model.name}>
                 {model.isRemote ? `${model.backend} / ${model.model}` : model.model}
               </option>
             ))}
+          </select>
+        </label>
+        <label className="performance-history-field">
+          <span>Model instance (launcher)</span>
+          <select value={effectiveInstance} onChange={event => setInstance(event.target.value)}>
+            <option value="">All instances</option>
+            {instances.map(id => (
+              <option key={id} value={id}>{id === 'unavailable' ? 'Instance unavailable' : id}</option>
+            ))}
+          </select>
+        </label>
+        <label className="performance-history-field">
+          <span>Assigned GPU or group</span>
+          <select value={effectiveGpuGroup} onChange={event => setGpuGroup(event.target.value)}>
+            <option value="">All placements</option>
+            {[...gpuGroups].map(([group, label]) => <option key={group} value={group}>{label}</option>)}
           </select>
         </label>
         <label className="performance-history-field">
@@ -911,7 +979,7 @@ function ModelPerformanceHistory({ requestSeries, loading = false, error = '' })
       </div>
 
       {view === 'chart' ? (
-        chartPoints.length > 0 ? (
+        chartHasData ? (
           <div
             className="performance-history-chart"
             role="img"
@@ -936,10 +1004,24 @@ function ModelPerformanceHistory({ requestSeries, loading = false, error = '' })
                   domain={selectedMetric === 'draftAcceptance' ? [0, 100] : ['auto', 'auto']}
                 />
                 <Tooltip content={<PerformanceHistoryTooltip metric={metric} />} />
+                {comparePhases && <Legend />}
+                {comparePhases && (
+                  <Line
+                    type="linear"
+                    dataKey="promptTps"
+                    name="Prefill tok/s"
+                    stroke="var(--info)"
+                    strokeWidth={2}
+                    strokeDasharray="5 3"
+                    dot={{ r: 3 }}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                  />
+                )}
                 <Line
-                  type="monotone"
-                  dataKey="value"
-                  name={metric.longLabel}
+                  type={comparePhases ? 'linear' : 'monotone'}
+                  dataKey={comparePhases ? 'measuredDecodeTps' : 'value'}
+                  name={comparePhases ? 'Decode tok/s' : metric.longLabel}
                   stroke="var(--accent)"
                   strokeWidth={2}
                   dot={{ r: 3 }}
@@ -951,7 +1033,7 @@ function ModelPerformanceHistory({ requestSeries, loading = false, error = '' })
           </div>
         ) : (
           <div className="chart-empty performance-history-state">
-            {metric.longLabel} is unavailable for this model and scenario.
+            {metric.longLabel} is unavailable for these filters.
           </div>
         )
       ) : (

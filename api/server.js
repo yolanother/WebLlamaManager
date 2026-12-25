@@ -7,7 +7,8 @@
 // engines behind one EXCLUSIVE_ENGINES handle; Strata runs on the HIP backend
 // here), manages models and configuration, and
 // persists operational analytics, including distinct per-request decode,
-// prefill, first-token, cache, workload, and speculative-decoding evidence. It also
+// prefill, first-token, cache, workload, speculative-decoding,
+// and serving runtime and GPU placement evidence. It also
 // retrieves operational telemetry and generation analytics from configured peers.
 // Mutable resources are resolved through the
 // package-safe runtime path contract so installed application files stay immutable.
@@ -520,6 +521,8 @@ const HF_CLI_PATH = existsSync(join(VENV_PATH, 'bin', 'hf'))
 
 // State
 let llamaProcess = null;
+/** Launch attribution for the manager-owned llama child. */
+const llamaLaunches = new WeakMap();
 let embedProcess = null;
 let embedRestartInProgress = false;
 let embedIntentionalStop = false;
@@ -3250,7 +3253,7 @@ function recordTokenStats(stats) {
   const {
     promptTokens, completionTokens, tokensPerSecond, model, duration, backend, ttftMs,
     queueWaitMs, priority, cachedTokens, cacheHitKind, routingOutcome,
-    promptTokensPerSecond, draftAccepted, draftTotal, workload,
+    promptTokensPerSecond, measuredDecodeTps, placement, draftAccepted, draftTotal, workload,
   } = stats;
 
   tokenStats.totalPromptTokens += promptTokens || 0;
@@ -3298,6 +3301,10 @@ function recordTokenStats(stats) {
       prompt_per_second: Number.isFinite(promptTokensPerSecond)
         ? Math.round(promptTokensPerSecond * 10) / 10
         : null,
+      ...(Number.isFinite(measuredDecodeTps) && measuredDecodeTps >= 0
+        ? { measuredDecodeTps: Math.round(measuredDecodeTps * 10) / 10 }
+        : {}),
+      ...placement,
       ttft: Number.isFinite(ttftMs) ? Math.round(ttftMs) : null,
       draft_n_accepted: Number.isFinite(draftAccepted) ? draftAccepted : null,
       draft_n: Number.isFinite(draftTotal) ? draftTotal : null,
@@ -8915,13 +8922,7 @@ async function restartLlamaServer({ governed = true, contextOverride = 0, beside
       };
 
       console.log(`[restart] Starting preset: ${currentPreset}`);
-      llamaStartedAt = Date.now();
-      llamaProcess = spawn('bash', [startScript], {
-        cwd: PROJECT_ROOT,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env,
-        detached: false
-      });
+      llamaProcess = spawnLlamaChild(startScript, env);
     } else {
       const startScript = join(PROJECT_ROOT, 'start-llama.sh');
       // Resolved BEFORE the preset is written: the preset needs the RPC endpoint to name
@@ -8954,13 +8955,7 @@ async function restartLlamaServer({ governed = true, contextOverride = 0, beside
       console.log('[restart] Starting router mode');
       currentMode = 'router';
       currentPreset = null;
-      llamaStartedAt = Date.now();
-      llamaProcess = spawn('bash', [startScript], {
-        cwd: PROJECT_ROOT,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env,
-        detached: false
-      });
+      llamaProcess = spawnLlamaChild(startScript, env);
     }
 
     llamaProcess.stdout.on('data', (data) => {
@@ -10549,13 +10544,7 @@ app.post('/api/server/start', async (req, res) => {
       ...accelEnv
     };
 
-    llamaStartedAt = Date.now();
-      llamaProcess = spawn('bash', [startScript], {
-      cwd: PROJECT_ROOT,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env,
-      detached: false
-    });
+    llamaProcess = spawnLlamaChild(startScript, env);
 
     llamaProcess.stdout.on('data', (data) => {
       addLog('llama', data);
@@ -10680,13 +10669,7 @@ app.post('/api/presets/:presetId/activate', async (req, res) => {
     addLog('presets', `Activating preset: ${preset.name}`);
     addLog('presets', `EXTRA_SWITCHES: ${env.EXTRA_SWITCHES}`);
 
-    llamaStartedAt = Date.now();
-      llamaProcess = spawn('bash', [startScript], {
-      cwd: PROJECT_ROOT,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env,
-      detached: false
-    });
+    llamaProcess = spawnLlamaChild(startScript, env);
 
     llamaProcess.stdout.on('data', (data) => {
       addLog('llama', data);
@@ -13899,6 +13882,32 @@ async function acquireLocalSlot(req, res, {
   return { slotId, release, queueWait };
 }
 
+/**
+ * Start the managed llama child and retain the GPU restriction passed at launch.
+ * Local visibility alone cannot describe placement when RPC is attached.
+ *
+ * @param {string} startScript Launcher script path.
+ * @param {Object<string,string>} env Launcher environment.
+ * @returns {import('child_process').ChildProcess} Supervised launcher.
+ */
+function spawnLlamaChild(startScript, env) {
+  llamaStartedAt = Date.now();
+  const child = spawn('bash', [startScript], {
+    cwd: PROJECT_ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env,
+    detached: false,
+  });
+  const localGpu = startScript.endsWith('/start-llama.sh') && env.LLAMA_GPU_UUID && !env.LLAMA_RPC_ENDPOINT
+    ? (env.LLAMA_GPU_PCI || `GPU-${env.LLAMA_GPU_UUID}`)
+    : null;
+  llamaLaunches.set(child, {
+    runtimeId: `${new Date(llamaStartedAt).toISOString()} (${child.pid})`,
+    gpuDevices: localGpu ? [localGpu] : null,
+  });
+  return child;
+}
+
 // Retry fetch with backoff for transient connection failures (e.g. model switching in router mode)
 // Also retries on proxy connection errors (500) with server health polling
 // Returns { response, retries, retryErrors } so callers can log retry info
@@ -13936,7 +13945,12 @@ async function _fetchWithRetryInner(url, options, { retries = 5, baseDelay = 100
         err.name = 'AbortError';
         throw err;
       }
+      const servingChild = llamaProcess;
       const response = await fetch(url, { ...options, dispatcher: llamaDispatcher, signal });
+      const launch = response.ok && servingChild && servingChild === llamaProcess && llamaLaunches.get(servingChild);
+      const placement = launch && typeof model === 'string' && model
+        ? { instanceId: `${model} · ${launch.runtimeId}`, gpuDevices: launch.gpuDevices }
+        : null;
 
       // Check for proxy connection errors (server may be reloading after OOM)
       if (response.status === 500 && attempt < retries) {
@@ -13962,10 +13976,10 @@ async function _fetchWithRetryInner(url, options, { retries = 5, baseDelay = 100
           continue;
         }
         // Not a proxy error — return the original unconsumed response
-        return { response, retries: attempt, retryErrors, restarted: hasRestarted };
+        return { response, retries: attempt, retryErrors, restarted: hasRestarted, placement };
       }
 
-      return { response, retries: attempt, retryErrors, restarted: hasRestarted };
+      return { response, retries: attempt, retryErrors, restarted: hasRestarted, placement };
     } catch (err) {
       retryErrors.push(err.message);
       requestStatsAccum.retries++;
@@ -15904,6 +15918,7 @@ async function handleChatCompletions(req, res) {
     res.on('finish', clearStreamingKeepalive);
   }
 
+  let chatPlacement = null;
   async function doFetch(body) {
     const result = await fetchWithRetry(`http://localhost:${LLAMA_PORT}/v1/chat/completions`, {
       method: 'POST',
@@ -15912,6 +15927,7 @@ async function handleChatCompletions(req, res) {
     }, { label: 'chat/completions', model: body.model, signal: getActiveRequestSignal(activeReqId) });
     retryInfo = { retries: result.retries, retryErrors: result.retryErrors, restarted: result.restarted };
     req._retryInfo = retryInfo;
+    chatPlacement = result.placement;
     return result.response;
   }
 
@@ -16286,6 +16302,8 @@ async function handleChatCompletions(req, res) {
             duration: inferDuration,
             ttftMs: serverTimings?.prompt_ms,
             promptTokensPerSecond: serverTimings?.prompt_per_second,
+            measuredDecodeTps: serverTimings?.predicted_per_second,
+            placement: chatPlacement,
             draftAccepted: serverTimings?.draft_n_accepted,
             draftTotal: serverTimings?.draft_n,
             queueWaitMs: totalQueueWait,
@@ -16396,6 +16414,8 @@ async function handleChatCompletions(req, res) {
         duration: inferDuration,
         ttftMs: timings.prompt_ms,
         promptTokensPerSecond: timings.prompt_per_second,
+        measuredDecodeTps: timings.predicted_per_second,
+        placement: chatPlacement,
         draftAccepted: timings.draft_n_accepted,
         draftTotal: timings.draft_n,
         queueWaitMs: totalQueueWait,
@@ -16679,7 +16699,7 @@ async function handleCompletions(req, res) {
 
   try {
     await ensureModelServed(requestedModel);
-    const { response, retries: fetchRetries, retryErrors: fetchRetryErrors, restarted: fetchRestarted } = await fetchWithRetry(`http://localhost:${LLAMA_PORT}/v1/completions`, {
+    const { response, retries: fetchRetries, retryErrors: fetchRetryErrors, restarted: fetchRestarted, placement } = await fetchWithRetry(`http://localhost:${LLAMA_PORT}/v1/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req.body)
@@ -16748,6 +16768,8 @@ async function handleCompletions(req, res) {
             duration: inferDuration,
             ttftMs: completionsServerTimings?.prompt_ms,
             promptTokensPerSecond: completionsServerTimings?.prompt_per_second,
+            measuredDecodeTps: completionsServerTimings?.predicted_per_second,
+            placement,
             draftAccepted: completionsServerTimings?.draft_n_accepted,
             draftTotal: completionsServerTimings?.draft_n,
             cachedTokens: firstFiniteMeasurement(
@@ -16790,6 +16812,8 @@ async function handleCompletions(req, res) {
         duration: inferDuration,
         ttftMs: timings.prompt_ms,
         promptTokensPerSecond: timings.prompt_per_second,
+        measuredDecodeTps: timings.predicted_per_second,
+        placement,
         draftAccepted: timings.draft_n_accepted,
         draftTotal: timings.draft_n,
         cachedTokens: firstFiniteMeasurement(

@@ -8,7 +8,9 @@
 // fixes that: api/server.js appends one compact record per completed
 // generation to data/requests.jsonl, and the functions here turn those raw
 // samples into both the per-model summary and chronological performance series
-// the dashboard renders — request count,
+// the dashboard renders. The series preserves engine phase rates and any
+// confirmed runtime and GPU placement recorded with the request. Summaries
+// calculate request count,
 // average / median / min / max tok/s, average generation duration and average
 // TTFT — plus the same statistics bucketed by how many generations were
 // running concurrently ("slots").
@@ -265,11 +267,19 @@ export function buildRequestSeries(samples, { now = Date.now(), window = 'all', 
       const draftAccepted = nullableNumber(sample.da ?? sample.draft_n_accepted);
       const draftTotal = nullableNumber(sample.dt ?? sample.draft_n);
       const cachedTokens = nullableNumber(sample.cached);
+      const measuredDecodeTps = nullableNumber(sample.measuredDecodeTps);
+      const instanceId = typeof sample.instanceId === 'string' ? sample.instanceId.trim() || null : null;
+      const devices = Array.isArray(sample.gpuDevices)
+        ? [...new Set(sample.gpuDevices.filter(device => typeof device === 'string' && device.trim()).map(device => device.trim()))].sort()
+        : [];
       return {
         timestamp: Number(sample.ts),
         ...display,
         slots: sample.slots,
         decodeTps: nullableNumber(sample.tps),
+        measuredDecodeTps: measuredDecodeTps != null && measuredDecodeTps >= 0 ? measuredDecodeTps : null,
+        instanceId,
+        gpuDevices: devices.length ? devices : null,
         promptTps,
         ttftMs: nullableNumber(sample.ttft),
         draftAccepted,
