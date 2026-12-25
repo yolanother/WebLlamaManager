@@ -12546,7 +12546,6 @@ app.get('/api/analytics/history', (req, res) => {
   });
 });
 
-// Get crash event history
 /**
  * Fetch node-local analytics at a fixed management path on a configured backend.
  * @param {Object} backend A configured, enabled and tested backend.
@@ -12590,7 +12589,8 @@ app.get('/api/analytics/peers', async (req, res) => {
       return { id, name, stats: null };
     }
   }));
-  res.json({ peers, localName: describeNodeIdentity().name });
+  const identity = describeNodeIdentity();
+  res.json({ peers, localName: identity.bootstrap ? identity.systemHostname : identity.name });
 });
 
 app.get('/api/analytics/peer/:id/:metric', async (req, res) => {

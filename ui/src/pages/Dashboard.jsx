@@ -901,21 +901,21 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
           <div className="fullscreen-charts-grid">
             <div className="chart-card glass-panel">
               <h4>Temperature <span className="chart-value">
-                <span style={{ color: severityColor(sensorSeverity(performanceStats?.gpu?.temperature, performanceStats?.guard)) }}>GPU: {performanceStats?.gpu?.temperature?.toFixed(0) || 0}°C</span>
+                <span style={{ color: severityColor(sensorSeverity(performanceStats?.gpu?.temperature, performanceStats?.guard)) }}>GPU: {performanceStats?.gpu?.temperature?.toFixed(0) ?? '—'}°C</span>
                 {performanceStats?.cpu?.temperature ? <> / <span style={{ color: severityColor(sensorSeverity(performanceStats.cpu.temperature, performanceStats?.guard)) }}>CPU: {performanceStats.cpu.temperature}°C</span></> : ''}
               </span></h4>
               <MemoTemperatureChart data={analytics?.temperature || []} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
-              <h4>GPU / CPU Usage <span className="chart-value">GPU: {performanceStats?.gpu?.usage?.toFixed(0) || 0}%{performanceStats?.cpu?.usage != null ? ` / CPU: ${performanceStats.cpu.usage.toFixed(0)}%` : ''}</span></h4>
+              <h4>GPU / CPU Usage <span className="chart-value">GPU: {performanceStats?.gpu?.usage?.toFixed(0) ?? '—'}%{performanceStats?.cpu?.usage != null ? ` / CPU: ${performanceStats.cpu.usage.toFixed(0)}%` : ''}</span></h4>
               <MemoUsageChart data={analytics?.usage || []} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
-              <h4>Power <span className="chart-value">{performanceStats?.gpu?.power?.toFixed(0) || 0} W</span></h4>
+              <h4>Power <span className="chart-value">{performanceStats?.gpu?.power?.toFixed(0) ?? '—'} W</span></h4>
               <MemoPowerChart data={analytics?.power || []} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
-              <h4>Memory <span className="chart-value">{performanceStats?.gpu?.isAPU ? `GTT: ${performanceStats?.gpu?.gtt?.usage?.toFixed(0) || 0}%` : `VRAM: ${performanceStats?.gpu?.vram?.usage?.toFixed(0) || 0}%`}</span></h4>
+              <h4>Memory <span className="chart-value">{performanceStats?.gpu?.isAPU ? `GTT: ${performanceStats?.gpu?.gtt?.usage?.toFixed(0) ?? '—'}%` : `VRAM: ${performanceStats?.gpu?.vram?.usage?.toFixed(0) ?? '—'}%`}</span></h4>
               <MemoMemoryChart data={analytics?.memory || []} primaryKey={performanceStats?.gpu?.isAPU ? 'gtt' : 'vram'} height={200} gpuSeries={analytics?.gpuSeries || []} />
             </div>
             <div className="chart-card glass-panel">
@@ -1729,13 +1729,14 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
           )}
         </div>
         {performanceError && <p role="status">{performanceError}</p>}
+        {performancePeer && !performanceStats && <p role="status">Live node readings unavailable.</p>}
         <div className="charts-grid">
           {/* Temperature Chart */}
           <div className="chart-card glass-panel">
             <h4>
               Temperature
               <span className="chart-value">
-                <span style={{ color: severityColor(sensorSeverity(performanceStats?.gpu?.temperature, performanceStats?.guard)) }}>GPU: {performanceStats?.gpu?.temperature?.toFixed(0) || 0}°C</span>
+                <span style={{ color: severityColor(sensorSeverity(performanceStats?.gpu?.temperature, performanceStats?.guard)) }}>GPU: {performanceStats?.gpu?.temperature?.toFixed(0) ?? '—'}°C</span>
                 {performanceStats?.cpu?.temperature ? <> / <span style={{ color: severityColor(sensorSeverity(performanceStats.cpu.temperature, performanceStats?.guard)) }}>CPU: {performanceStats.cpu.temperature}°C</span></> : ''}
               </span>
             </h4>
@@ -1761,7 +1762,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             <h4>
               GPU / CPU Usage
               <span className="chart-value">
-                GPU: {performanceStats?.gpu?.usage?.toFixed(0) || 0}%
+                GPU: {performanceStats?.gpu?.usage?.toFixed(0) ?? '—'}%
                 {performanceStats?.cpu?.usage != null && ` / CPU: ${performanceStats.cpu.usage.toFixed(0)}%`}
               </span>
             </h4>
@@ -1790,7 +1791,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
           <div className="chart-card glass-panel">
             <h4>
               Power Consumption
-              <span className="chart-value">{performanceStats?.gpu?.power?.toFixed(0) || 0} W</span>
+              <span className="chart-value">{performanceStats?.gpu?.power?.toFixed(0) ?? '—'} W</span>
             </h4>
             <MemoPowerChart data={analytics?.power || []} gpuSeries={analytics?.gpuSeries || []} />
             {analytics?.gpuSeries?.length ? (
@@ -1808,8 +1809,8 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
               Memory Usage
               <span className="chart-value">
                 {performanceStats?.gpu?.isAPU
-                  ? `GTT: ${performanceStats?.gpu?.gtt?.usage?.toFixed(0) || 0}%`
-                  : `VRAM: ${performanceStats?.gpu?.vram?.usage?.toFixed(0) || 0}%`
+                  ? `GTT: ${performanceStats?.gpu?.gtt?.usage?.toFixed(0) ?? '—'}%`
+                  : `VRAM: ${performanceStats?.gpu?.vram?.usage?.toFixed(0) ?? '—'}%`
                 }
               </span>
             </h4>
@@ -1928,7 +1929,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             <h4>
               Request Queue
               <span className="chart-value">
-                {performanceStats?.queue?.active || 0} active, {performanceStats?.queue?.pending || 0} pending
+                {performanceStats?.queue?.active ?? '—'} active, {performanceStats?.queue?.pending ?? '—'} pending
               </span>
             </h4>
             <div className="chart-container">
