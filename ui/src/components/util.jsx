@@ -1045,7 +1045,7 @@ function ModelPerformanceHistory({ requestSeries, loading = false, error = '' })
                 <th>Time</th>
                 <th>Scenario</th>
                 <th className="num">Slots</th>
-                <th className="num">Decode</th>
+                <th className="num">{comparePhases ? 'Measured decode' : 'Decode'}</th>
                 <th className="num">Prompt</th>
                 <th className="num">TTFT</th>
                 <th className="num">Draft</th>
@@ -1062,7 +1062,7 @@ function ModelPerformanceHistory({ requestSeries, loading = false, error = '' })
                     <span className={`performance-scenario ${point.workload}`}>{point.workload}</span>
                   </td>
                   <td className="num">{point.slots}</td>
-                  <td className="num">{formatPerformanceValue(point.decodeTps, 'decodeTps')}</td>
+                  <td className="num">{formatPerformanceValue(comparePhases ? point.measuredDecodeTps : point.decodeTps, 'decodeTps')}</td>
                   <td className="num">{formatPerformanceValue(point.promptTps, 'promptTps')}</td>
                   <td className="num">{formatPerformanceValue(point.ttftMs, 'ttftMs')}</td>
                   <td className="num">

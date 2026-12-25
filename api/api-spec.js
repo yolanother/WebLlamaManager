@@ -921,6 +921,19 @@ const REQUEST_SERIES_OPTIONS = {
             slots: { type: 'integer', minimum: 1 },
             decodeTps: { type: ['number', 'null'] },
             promptTps: { type: ['number', 'null'] },
+            measuredDecodeTps: {
+              type: ['number', 'null'],
+              description: 'Engine-reported generated tokens per second, when available.',
+            },
+            instanceId: {
+              type: ['string', 'null'],
+              description: 'Model and serving launcher generation, when known.',
+            },
+            gpuDevices: {
+              type: ['array', 'null'],
+              items: { type: 'string' },
+              description: 'Confirmed GPU device identifiers for the serving placement, when known.',
+            },
             ttftMs: { type: ['number', 'null'] },
             draftAccepted: { type: ['number', 'null'] },
             draftTotal: { type: ['number', 'null'] },
