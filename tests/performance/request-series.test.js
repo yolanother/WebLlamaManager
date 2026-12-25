@@ -6,7 +6,7 @@
 // llama.cpp router. The suite verifies historical-row compatibility, distinct
 // nullable phase rates, serving placement, model/window filters, and workload
 // normalization. It also checks timing persistence, peer history, fleet model
-// counts, and per-peer dashboard telemetry.
+// counts, historical speed outlier handling, and per-peer dashboard telemetry.
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -327,7 +327,17 @@ before(async () => {
   writeFileSync(REQUESTS_PATH, seeded.map(row => JSON.stringify(row)).join('\n') + '\n');
   const rates = { Qwen4: 30, 'Drakemore/Qwen4': 33, 'Offline/Qwen4': 40, 'Other/Qwen4': 42 };
   const counts = { Qwen4: 1, 'Drakemore/Qwen4': 2, 'Offline/Qwen4': 3, 'Other/Qwen4': 4 };
-  writeFileSync(join(DATA_DIR, 'analytics.jsonl'), JSON.stringify({ ts: now, mtps: rates, mc: counts }) + '\n');
+  const analytics = [
+    { ts: now - 180000, mtps: { tinyllama: 95.5 }, mc: { tinyllama: 2 } },
+    { ts: now - 120000, mtps: { tinyllama: 119.5, 'ceiling-model': 10000 }, mc: { tinyllama: 6, 'ceiling-model': 1 } },
+    {
+      ts: now - 60000,
+      mtps: { tinyllama: 1_000_000, 'outlier-only': 1_000_000 },
+      mc: { tinyllama: 10, 'outlier-only': 4 },
+    },
+    { ts: now, mtps: rates, mc: counts },
+  ];
+  writeFileSync(join(DATA_DIR, 'analytics.jsonl'), analytics.map(row => JSON.stringify(row)).join('\n') + '\n');
   const llamaPort = await startFakeRouter();
   const unavailablePort = await unusedPort();
   const peerUrl = `http://127.0.0.1:${llamaPort}/api/v1`;
@@ -554,6 +564,19 @@ test('unconfigured, disabled and untested peers are rejected and offline peers l
   assert.equal(local.status, 200);
 });
 
+
+test('model speed rankings retain genuine buckets and exclude oversized historical samples', async () => {
+  const { status, body } = await managerJson('/api/analytics/models');
+  assert.equal(status, 200);
+  const models = Object.fromEntries(body.models.map(row => [row.name, row]));
+  for (const window of ['24h', '7d', '30d', 'all']) {
+    assert.deepEqual(models.tinyllama.windows[window], { requests: 8, tps: 113.5 });
+    assert.deepEqual(models['ceiling-model'].windows[window], { requests: 1, tps: 10000 });
+  }
+  assert.equal(models['outlier-only'], undefined);
+  const rawHistory = readFileSync(join(DATA_DIR, 'analytics.jsonl'), 'utf8');
+  assert.match(rawHistory, /"tinyllama":1000000/, 'the stored telemetry is preserved');
+});
 
 test('fleet model breakdown uses peer owner windows and preserves locally observed fallback rows', async () => {
   const local = await managerJson('/api/analytics/models');
