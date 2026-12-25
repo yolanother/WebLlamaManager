@@ -48,6 +48,22 @@ Totals describe the selected node's records. A request forwarded by Frostburn
 can appear in Frostburn's history and in Drakemore's history because both nodes
 handled it. The dashboard does not add those views together.
 
+## Average tok/s by Time Window
+
+The Analytics table shows Frostburn's local rows alongside rows attributed to
+its peers. The **Drakemore** rows include generations that Drakemore served
+locally, including direct client requests. Each row uses the serving node's
+counts and average rates for 24 hours, 7 days, 30 days, and all time.
+
+When a peer returns its history, the table uses the peer's locally served rows
+in place of Frostburn's observations of requests it forwarded to that peer.
+This counts each relayed request once. If the peer is unreachable or cannot
+serve the history API, the table keeps Frostburn's observations. Frostburn's
+local rows and the rows for other peers are unaffected.
+
+Use `GET /api/analytics/models?fleet=1` for the same fleet view. Without
+`fleet=1`, the endpoint returns the connected Manager's own records.
+
 ## Durable records and API
 
 The Manager appends one JSON object per completed generation to
