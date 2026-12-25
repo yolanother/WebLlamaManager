@@ -4,7 +4,7 @@
  * root for license terms.
  *
  * Defines themeable ambient backgrounds, shared glass controls and surfaces,
- * the responsive dashboard, accessible performance-history controls, and the
+ * the responsive masonry dashboard, accessible performance-history controls, and the
  * full-screen appliance presentation.
  */
 
@@ -4078,9 +4078,13 @@ input::placeholder {
 }
 
 .charts-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
-  gap: 20px;
+  columns: 350px;
+  column-gap: 20px;
+}
+
+.charts-grid > * {
+  break-inside: avoid;
+  margin-bottom: 20px;
 }
 
 .chart-card {
@@ -7456,7 +7460,6 @@ html[data-effects="simple"] .searchable-select-search {
 }
 
 @media (max-width: 1024px) {
-  .dashboard .charts-grid,
   .dashboard .charts-grid-wide {
     grid-template-columns: 1fr;
   }
@@ -7506,7 +7509,6 @@ html[data-effects="simple"] .searchable-select-search {
     grid-template-columns: 1fr;
   }
 
-  .charts-grid,
   .charts-grid-wide {
     grid-template-columns: minmax(0, 1fr);
   }

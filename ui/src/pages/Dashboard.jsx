@@ -1864,9 +1864,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             </div>
           </div>
 
-          {/* Per-Model tok/s ranking — pulls from long-term aggregated history so
-              every model that ever served traffic appears, not just the in-memory
-              recent-requests buffer. Color encodes local vs each remote backend. */}
+          {/* Top model speeds from long-term history, colored by backend. */}
           <div className="chart-card glass-panel chart-card-wide">
             <h4>
               Model Speed Ranking
@@ -1875,7 +1873,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             <MemoModelTpsRankChart
               modelBreakdown={modelBreakdown}
               window="all"
-              height={Math.max(220, ((modelBreakdown?.models || []).filter(m => (m.windows?.all?.tps || 0) > 0).length * 32) + 50)}
+              height={220}
             />
           </div>
 
