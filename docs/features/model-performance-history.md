@@ -37,6 +37,17 @@ Only `repetition-assisted` is accepted as a special label; absent or unsupported
 values normalize to `general`. This prevents warm repeated-prefix headline rates
 from being presented as general novel-text decode performance.
 
+## Node selection
+
+The dashboard starts with the connected Manager's history. On Frostburn, choose
+**Drakemore** in the node selector to see completed generations recorded by
+Drakemore, including requests sent directly there. The selected time window and
+model filter apply to that node's history.
+
+Totals describe the selected node's records. A request forwarded by Frostburn
+can appear in Frostburn's history and in Drakemore's history because both nodes
+handled it. The dashboard does not add those views together.
+
 ## Durable records and API
 
 The Manager appends one JSON object per completed generation to
@@ -59,6 +70,12 @@ to `all`. `model` is an optional exact stored model key. The response contains
 chronological `points` plus `models` and `workloads` metadata for dashboard
 filters. The older `/api/analytics/request-stats` aggregate/table contract is
 unchanged.
+
+To read another Manager from the same dashboard API, add
+`--query peer=<configured-backend-id>` to the command. The peer must be an
+enabled, tested Llama Manager backend. A peer lookup reads that Manager's own
+history even when the two Managers list each other as backends. If the peer is
+unreachable, switch to the local node to view its history.
 
 ## Dashboard behavior
 
