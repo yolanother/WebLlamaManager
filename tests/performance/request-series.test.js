@@ -5,7 +5,7 @@
 // Boots the real manager against disposable runtime paths and a fake local
 // llama.cpp router. The suite verifies historical-row compatibility, distinct
 // nullable measurements, model/window filters, workload normalization, and
-// end-to-end timing persistence and isolated peer request history.
+// end-to-end timing persistence, peer request history, and fleet model counts.
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,6 +35,13 @@ let manager;
 let apiPort;
 let managerLog = '';
 let peerQuery;
+let peerModelsQuery;
+const PEER_WINDOWS = {
+  '24h': { requests: 5, tps: 55 },
+  '7d': { requests: 8, tps: 56 },
+  '30d': { requests: 10, tps: 57 },
+  all: { requests: 14, tps: 58 },
+};
 const PEER_SERIES = {
   window: '7d',
   model: 'peer-model',
@@ -105,6 +112,15 @@ async function startFakeRouter() {
       peerQuery = Object.fromEntries(url.searchParams);
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify(PEER_SERIES));
+      return;
+    }
+    if (url.pathname === '/api/analytics/models') {
+      peerModelsQuery = Object.fromEntries(url.searchParams);
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ models: [
+        { name: 'Qwen4', model: 'Qwen4', backend: null, isRemote: false, windows: PEER_WINDOWS },
+        { name: 'Other/Qwen4', model: 'Qwen4', backend: 'Other', isRemote: true, windows: PEER_WINDOWS },
+      ] }));
       return;
     }
     if (url.pathname === '/health') {
@@ -246,6 +262,9 @@ before(async () => {
     },
   ];
   writeFileSync(REQUESTS_PATH, seeded.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const rates = { Qwen4: 30, 'Drakemore/Qwen4': 33, 'Offline/Qwen4': 40, 'Other/Qwen4': 42 };
+  const counts = { Qwen4: 1, 'Drakemore/Qwen4': 2, 'Offline/Qwen4': 3, 'Other/Qwen4': 4 };
+  writeFileSync(join(DATA_DIR, 'analytics.jsonl'), JSON.stringify({ ts: now, mtps: rates, mc: counts }) + '\n');
   const llamaPort = await startFakeRouter();
   const unavailablePort = await unusedPort();
   const peerUrl = `http://127.0.0.1:${llamaPort}/api/v1`;
@@ -433,4 +452,24 @@ test('unconfigured, disabled and untested peers are rejected and offline peers l
   }
   const local = await managerJson('/api/analytics/request-series?window=7d');
   assert.equal(local.status, 200);
+});
+
+
+test('fleet model breakdown uses peer owner windows and preserves locally observed fallback rows', async () => {
+  const local = await managerJson('/api/analytics/models');
+  assert.equal(local.status, 200);
+  const localModels = Object.fromEntries(local.body.models.map(row => [row.name, row]));
+  assert.deepEqual(localModels['Drakemore/Qwen4'].windows['24h'], { requests: 2, tps: 33 });
+
+  const fleet = await managerJson('/api/analytics/models?fleet=1');
+  assert.equal(fleet.status, 200);
+  const fleetModels = Object.fromEntries(fleet.body.models.map(row => [row.name, row]));
+  assert.equal(fleet.body.models.length, local.body.models.length);
+  assert.equal(fleetModels['Drakemore/Qwen4'].backend, 'Drakemore');
+  assert.deepEqual(fleetModels['Drakemore/Qwen4'].windows, PEER_WINDOWS);
+  assert.deepEqual(peerModelsQuery, {});
+  for (const key of ['Qwen4', 'Offline/Qwen4', 'Other/Qwen4']) {
+    assert.deepEqual(fleetModels[key], localModels[key], `changed local observation for ${key}`);
+  }
+  assert.deepEqual(await managerJson('/api/analytics/models'), local);
 });
