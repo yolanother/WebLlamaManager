@@ -118,9 +118,14 @@ export class DurableSlotCacheRegistry {
     const path = this.#filePath(record.filename);
     if (!existsSync(path)) throw new TypeError('slot cache file does not exist');
     record.bytes = statSync(path).size;
-    this.records.set(recordKey(record), record);
+    const key = recordKey(record);
+    const previous = this.records.get(key);
+    this.records.set(key, record);
     this.#enforceBounds(record.filename);
     this.persist();
+    if (previous && previous.filename !== record.filename) {
+      try { unlinkSync(this.#filePath(previous.filename)); } catch { /* already absent */ }
+    }
     return { ...record };
   }
 

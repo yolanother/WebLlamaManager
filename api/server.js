@@ -16,7 +16,7 @@
 // OpenAI routes support both /api/v1 and bare /v1 paths, with URL-based media
 // expanded into standard multimodal parts before chat inference.
 // Manager extensions provide bounded, replayable process-local background
-// Responses and scope-safe prepared-context append reuse through Chat Completions.
+// Responses, scope-safe prepared-context append reuse, and vetted text slot snapshots.
 // Fleet proxy requests carry a correlation id so a router can distinguish
 // downstream DS4 admission wait from active zero-token generation and renew
 // deadlines without re-enqueueing healthy work.
@@ -38,7 +38,7 @@ import { createConnection } from 'net';
 import { WebSocketServer } from 'ws';
 import { cpus, totalmem, freemem, loadavg, hostname as systemHostname, networkInterfaces, homedir } from 'os';
 import { EventEmitter } from 'events';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { lookup as dnsLookup } from 'dns/promises';
 import pty from 'node-pty';
 import { createRequire } from 'module';
@@ -798,6 +798,25 @@ async function modelHasSlotOperations(modelId) {
   }
 }
 
+/**
+ * Check the deployed router's own build before enabling Qwen4 multimodal slots.
+ * Only the locally qualified build and text-only chat payloads are eligible.
+ * @param {string} model Concrete router model id.
+ * @param {Object[]} messages Normalized chat messages.
+ * @returns {Promise<boolean>} Whether the vetted text persistence path is available.
+ */
+async function vettedQwenTextSlots(model, messages) {
+  if (currentMode !== 'router' || llamaQueue.concurrency !== 1 || !/qwen4-35b-a3b/i.test(model)
+    || !messages.every(msg => msg && (typeof msg.content === 'string' || msg.content == null
+      || (Array.isArray(msg.content) && msg.content.every(part => part?.type === 'text'))))) return false;
+  try {
+    const response = await fetch(`http://localhost:${LLAMA_PORT}/props`, { signal: AbortSignal.timeout(3000) });
+    return response.ok && (await response.json()).build_info === 'b13057-05446fd8b';
+  } catch {
+    return false;
+  }
+}
+
 // Slot count for the loaded llama-server (cached). Discovered by hitting /slots.
 // Default 4 (matches the n_parallel we observed) until we can probe.
 let llamaSlotCount = 4;
@@ -817,9 +836,12 @@ async function probeSlotCount(model) {
 }
 
 /** Resolve and assign a scope-safe, stable conversation lineage. */
-function lookupOrAssignSlot(model, body, headers) {
+function lookupOrAssignSlot(model, body, headers, slotCount = llamaSlotCount) {
+  const openCodeSession = headers?.['x-opencode-session-id'];
+  const openCodeKey = typeof openCodeSession === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(openCodeSession)
+    ? `opencode:${openCodeSession}` : undefined;
   const identity = deriveConversationCacheIdentity({
-    explicitKey: body?.conversation_cache_key ?? body?.prompt_cache_key,
+    explicitKey: body?.conversation_cache_key ?? body?.prompt_cache_key ?? openCodeKey,
     messages: body?.messages,
   });
   if (!identity) return null;
@@ -829,7 +851,7 @@ function lookupOrAssignSlot(model, body, headers) {
     resolvedModel: model,
     conversationCacheKey: identity.key,
   });
-  const assignment = slotAffinity.assign({ model, lineageKey, scopeId: scope.id, slotCount: llamaSlotCount });
+  const assignment = slotAffinity.assign({ model, lineageKey, scopeId: scope.id, slotCount });
   return { ...assignment, key: lineageKey, lineageKey, scopeId: scope.id, identitySource: identity.source };
 }
 
@@ -903,7 +925,7 @@ async function modelServingRevisions(model) {
     } : null,
     projector: props?.modalities ?? props?.model_meta?.projector ?? null,
     adapters: props?.adapters ?? null,
-    runtime: props?.default_generation_settings ?? null,
+    runtime: { build: props?.build_info ?? null, settings: props?.default_generation_settings ?? null },
   });
   const revisions = { compatibility: hash, tokenizer: tokenizerRevision(props), checkedAt: Date.now() };
   modelCompatibilityCache.set(model, revisions);
@@ -938,7 +960,8 @@ async function maybeRestoreSlot(model, slotAssignment) {
       waitForReady: readyModel => waitForModelReady(readyModel, { label: 'slot-cache' }),
     });
     const slotState = slots?.find(slot => slot.id === slotAssignment.slotId) || null;
-    if (!shouldRestoreSlot({ savedFile: rec, slotState })) return false;
+    if (!slotState || slotState.is_processing) return false;
+    if (slotAssignment.hit && !shouldRestoreSlot({ savedFile: rec, slotState })) return false;
     const restored = await restoreModelSlotWhenReady({
       baseUrl: `http://localhost:${LLAMA_PORT}`,
       model,
@@ -963,56 +986,72 @@ async function maybeRestoreSlot(model, slotAssignment) {
 }
 
 /**
- * Save a conversation's slot KV cache to disk after a completed local request,
- * keyed by the conversation prefix. Async + best-effort: never blocks the
- * response and silently no-ops if the engine lacks --slot-save-path (501) or the
- * slot is empty (n_saved 0). Enforces the disk bound after a successful write.
- * @param {string} model - The requested model id.
- * @param {{slotId:number,key:string}|null} slotAssignment - From lookupOrAssignSlot.
+ * Read the trusted local slot task ids for a serialized generation.
+ * @param {string} model Concrete router model id.
+ * @returns {Promise<Object[]|null>} Slot records, or null on probe failure.
  */
-async function saveSlotAfterRequest(model, slotAssignment, signal) {
-  if (!slotCacheCfg().enabled) return;
-  if (!slotAssignment || slotAssignment.slotId == null || !slotAssignment.key) return;
-  const filename = slotCacheFilename(slotAssignment.key);
+async function readPersistenceSlots(model) {
   try {
-    const r = await fetch(`http://localhost:${LLAMA_PORT}/slots/${slotAssignment.slotId}?action=save`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename, model }),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000)
-    });
-    if (!r.ok) return; // 501 (no --slot-save-path) or slot busy — skip silently
-    const j = await r.json().catch(() => ({}));
-    if (!j || !(j.n_saved > 0)) return; // empty slot, nothing worth keeping
-    slotCacheRegistry.put({
-      filename,
-      scopeId: slotAssignment.scopeId,
-      lineageKey: slotAssignment.lineageKey,
-      resolvedModel: model,
-      compatibilityHash: slotAssignment.compatibilityHash,
-      prefixHash: slotAssignment.prefixHash,
-      slotId: slotAssignment.slotId,
-      savedAt: Date.now(),
-    });
-    console.log(`[slot-cache] SAVE model=${model} slot=${slotAssignment.slotId} file=${filename} n_saved=${j.n_saved} bytes=${j.n_written || 0}`);
-  } catch { /* best-effort */ }
+    const url = `http://localhost:${LLAMA_PORT}/slots?model=${encodeURIComponent(model)}`;
+    const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) return null;
+    const slots = await response.json();
+    return Array.isArray(slots) ? slots : null;
+  } catch {
+    return null;
+  }
 }
 
-/** Queue a durable slot snapshot as cancellable background work. */
-async function scheduleSlotSave(model, slotAssignment) {
-  const controller = new AbortController();
-  let queueId = null;
+/**
+ * Publish a completed local request's snapshot while it still owns the queue.
+ * A staged write can fail without replacing the previous usable file.
+ * @param {string} model Concrete router model id.
+ * @param {Object} assignment Manager-owned conversation slot assignment.
+ * @param {Object[]|null} before Trusted slot state before inference.
+ * @returns {Promise<void>} Resolves even if best-effort persistence fails.
+ */
+async function saveSlotAfterRequest(model, assignment, before) {
+  if (!before || !assignment || llamaQueue.concurrency !== 1 || !slotCacheCfg().enabled) return;
+  const after = await readPersistenceSlots(model);
+  const old = before.find(slot => slot.id === assignment.slotId);
+  const next = after?.find(slot => slot.id === assignment.slotId);
+  if (!old || !next || next.is_processing || next.id_task == null || old.id_task === next.id_task
+    || after.some(slot => slot.is_processing || (slot.id !== next.id
+      && before.find(previous => previous.id === slot.id)?.id_task !== slot.id_task))) return;
+
+  const filename = slotCacheFilename(`${assignment.key}:${assignment.compatibilityHash}`);
+  const staging = slotCacheFilename(randomUUID());
+  const stagePath = join(SLOT_SAVE_DIR, staging);
   try {
-    queueId = await llamaQueue.acquire({
-      model,
-      endpoint: 'slot-cache/save',
-      priority: 'background',
-      signal: controller.signal,
-      onPreempt: reason => controller.abort(reason),
+    const response = await fetch(`http://localhost:${LLAMA_PORT}/slots/${assignment.slotId}?action=save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: staging, model }),
+      signal: AbortSignal.timeout(10000),
     });
-    await saveSlotAfterRequest(model, slotAssignment, controller.signal);
-  } catch { /* quota, cancellation, and unsupported persistence all fail cold */ }
-  finally { if (queueId != null) llamaQueue.release(queueId); }
+    if (!response.ok) return;
+    const result = await response.json();
+    if (result.id_slot !== assignment.slotId || !(result.n_saved > 0)) return;
+    const saved = (await readPersistenceSlots(model))?.find(slot => slot.id === assignment.slotId);
+    if (!saved || saved.is_processing || saved.id_task !== next.id_task) return;
+    const bytes = statSync(stagePath).size;
+    if (!bytes || bytes > slotCacheCfg().maxBytes) return;
+    renameSync(stagePath, join(SLOT_SAVE_DIR, filename));
+    slotCacheRegistry.put({
+      filename,
+      scopeId: assignment.scopeId,
+      lineageKey: assignment.lineageKey,
+      resolvedModel: model,
+      compatibilityHash: assignment.compatibilityHash,
+      prefixHash: assignment.prefixHash,
+      slotId: assignment.slotId,
+      savedAt: Date.now(),
+    });
+    console.log(`[slot-cache] SAVE model=${model} slot=${assignment.slotId} file=${filename} n_saved=${result.n_saved}`);
+  } catch { /* best-effort */ }
+  finally {
+    try { unlinkSync(stagePath); } catch { /* already moved or never created */ }
+  }
 }
 
 // === Pre-tokenization queue =========================================================
@@ -15199,9 +15238,15 @@ async function handleChatCompletions(req, res) {
   // we only re-prompt-process the trailing user turn. id_slot is a hint —
   // llama.cpp may pick differently if our slot is busy.
   let slotAssignment = null;
-  const slotOperationsSupported = !routing.remote && Array.isArray(req.body.messages)
+  const cacheEnabled = requestPolicy.cachePrompt !== false;
+  const slotOperationsSupported = cacheEnabled && !routing.remote && Array.isArray(req.body.messages)
     ? await modelHasSlotOperations(requestedModel)
     : false;
+  const vettedTextSlots = cacheEnabled && !slotOperationsSupported && !routing.remote
+    && Array.isArray(req.body.messages) && await vettedQwenTextSlots(requestedModel, req.body.messages);
+  const affinityBody = { messages: req.body.messages,
+    conversation_cache_key: req.body.conversation_cache_key, prompt_cache_key: req.body.prompt_cache_key };
+  if (!cacheEnabled) proxyBody.cache_prompt = false;
   if (!slotOperationsSupported && req.body?.prepared_context_id &&
       (req.body?.context_cache_strict === true || appendPreparedContext)) {
     return res.status(501).json({
@@ -15333,15 +15378,6 @@ async function handleChatCompletions(req, res) {
   };
   res.on('finish', () => cleanupActive(res.statusCode >= 400 ? 'error' : 'complete'));
   res.on('close', () => cleanupActive('client_disconnect'));
-  // Enqueue persistence before the queue-release finish listener runs. The
-  // snapshot waits at background priority, so already-queued user work goes
-  // first and a newly arriving realtime request aborts an active save.
-  res.on('finish', () => {
-    if (!routing.remote && res.statusCode < 400 && slotAssignment?.slotId != null) {
-      scheduleSlotSave(requestedModel, slotAssignment).catch(() => {});
-    }
-  });
-
   // ===== REMOTE BACKEND PATH =====
   remotePath: if (routing.remote) {
     req._backend = routing.backend.id;
@@ -15740,9 +15776,14 @@ async function handleChatCompletions(req, res) {
   // cancel, client disconnect) — without this catch the rejection propagates up
   // as an unhandled promise rejection and crashes the Node process.
   let initialQueueWait = 0;
+  let persistenceSlots = null;
+  let persistenceSuccess = false;
   try {
     const slot = await acquireLocalSlot(req, res, {
       model: requestedModel, endpoint: 'chat/completions', activeReqId,
+      beforeRelease: () => persistenceSuccess
+        ? saveSlotAfterRequest(requestedModel, slotAssignment, persistenceSlots)
+        : undefined,
       priority: requestPolicy.priority,
       onPreempt: requestPolicy.priority === 'background' ? () => {
         const active = activeRequests.get(activeReqId);
@@ -15902,6 +15943,16 @@ async function handleChatCompletions(req, res) {
     // one request runs at a time), so swapping won't kill anyone else's
     // in-flight inference. Pending requests stay queued during the swap.
     await ensureModelServed(requestedModel);
+    if (vettedTextSlots) {
+      const slots = await readPersistenceSlots(requestedModel);
+      if (slots?.length && slots.every(slot => !slot.is_processing)) {
+        slotAssignment = lookupOrAssignSlot(requestedModel, affinityBody, req.headers, slots.length);
+        if (slotAssignment) {
+          proxyBody.id_slot = slotAssignment.slotId;
+          proxyBody.cache_prompt = true;
+        }
+      }
+    }
     if (slotAssignment) {
       slotAssignment.compatibilityHash ||= await modelCompatibilityHash(requestedModel);
       slotAssignment.prefixHash ||= canonicalHash(managerControlledContextBody(req.body, requestedModel));
@@ -15926,16 +15977,25 @@ async function handleChatCompletions(req, res) {
     // no erase (it would race the lazy child load and 502 a slow model, which is the bug
     // this guard was added for) AND no slot reuse, which costs only a cold prefill.
     if (slotAssignment && slotAssignment.slotId != null && !slotAssignment.hit) {
-      if (await isLocalModelResident(requestedModel)) {
-        await eraseSlotForColdAssignment({
-          baseUrl: `http://localhost:${LLAMA_PORT}`,
-          model: requestedModel,
-          slotId: slotAssignment.slotId,
-          signal: getActiveRequestSignal(activeReqId),
-        });
-      } else {
+      let ready = await isLocalModelResident(requestedModel);
+      if (ready) {
+        try {
+          await eraseSlotForColdAssignment({
+            baseUrl: `http://localhost:${LLAMA_PORT}`,
+            model: requestedModel,
+            slotId: slotAssignment.slotId,
+            signal: getActiveRequestSignal(activeReqId),
+          });
+        } catch (error) {
+          if (!vettedTextSlots) throw error;
+          ready = false;
+        }
+      }
+      if (!ready) {
         slotAffinity.invalidate(requestedModel, slotAssignment.lineageKey);
         slotAssignment = null;
+        delete proxyBody.id_slot;
+        proxyBody.cache_prompt = false;
       }
     }
     // If this conversation has a disk-saved slot dump and its assigned slot is
@@ -15944,7 +16004,10 @@ async function handleChatCompletions(req, res) {
     // Safe here: we hold the local queue slot, so no other local request is
     // touching slots concurrently.
     if (slotAssignment && slotAssignment.slotId != null) {
-      diskRestored = await maybeRestoreSlot(requestedModel, slotAssignment);
+      if (llamaQueue.concurrency === 1 && slotCacheCfg().enabled) {
+        diskRestored = await maybeRestoreSlot(requestedModel, slotAssignment);
+        persistenceSlots = await readPersistenceSlots(requestedModel);
+      }
       if (diskRestored && !res.headersSent) res.setHeader('x-llama-manager-cache', 'disk_restore');
     }
     let response = await doFetch(proxyBody);
@@ -16061,6 +16124,9 @@ async function handleChatCompletions(req, res) {
       let responseText = '';
       let serverTimings = null;
       let firstContentMarked = false;
+      let terminalSeen = false;
+      let upstreamError = false;
+      let terminalTail = '';
 
       const processStream = async () => {
         try {
@@ -16070,6 +16136,9 @@ async function handleChatCompletions(req, res) {
             lastChunkAt = Date.now();
 
             const chunk = decoder.decode(value, { stream: true });
+            const terminalText = terminalTail + chunk;
+            terminalSeen ||= /(?:^|\n)data: \[DONE\]\r?\n/.test(terminalText);
+            terminalTail = terminalText.slice(-32);
 
             // Normalize model field in streaming chunks: replace llama-server's
             // reported model (which may be a different loaded model) with what was requested
@@ -16081,6 +16150,7 @@ async function handleChatCompletions(req, res) {
               if (line.startsWith('data: ') && line !== 'data: [DONE]') {
                 try {
                   const data = JSON.parse(line.slice(6));
+                  if (data.error) upstreamError = true;
                   const delta = data.choices?.[0]?.delta;
                   if (delta) {
                     // Extract any field that carries model output. Qwen 3.6's
@@ -16153,6 +16223,7 @@ async function handleChatCompletions(req, res) {
           if (decoderTail) writeGuardedCompletionFragments(res, outputGuard.push(decoderTail));
           writeGuardedCompletionFragments(res, outputGuard.finish());
           const outputCorrupted = outputGuard.corrupted;
+          persistenceSuccess = terminalSeen && !upstreamError && !outputCorrupted && !res.destroyed;
           if (streamingKeepaliveTicker) {
             clearInterval(streamingKeepaliveTicker);
             streamingKeepaliveTicker = null;
@@ -16373,6 +16444,7 @@ async function handleChatCompletions(req, res) {
         { completionTokens }
       );
 
+      persistenceSuccess = !res.destroyed;
       endActiveRequest(activeReqId, { status: 'complete', tokens: completionTokens, responseText: data.choices?.[0]?.message?.content || '' });
       // Headers were already flushed for the heartbeat; write the JSON body
       // and end manually instead of res.json() (which would try to set
