@@ -4,7 +4,7 @@
 //
 // Renders the glass bento landing view and kiosk dashboard, including live
 // resource, request, model, and historical analytics views, including distinct
-// per-model decode, prompt, first-token, and speculative-decoding histories.
+// per-model decode, prompt, first-token, and speculative-decoding histories from this node or a configured peer.
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
@@ -243,6 +243,10 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
   const [modelBreakdown, setModelBreakdown] = useState(null);
   const [requestStats, setRequestStats] = useState(null);
   const [requestStatsWindow, setRequestStatsWindow] = useState('24h');
+  const [performancePeer, setPerformancePeer] = useState('');
+  const [performancePeers, setPerformancePeers] = useState([]);
+  const performancePeersJsonRef = useRef(JSON.stringify([]));
+  const requestSeriesFetchId = useRef(0);
   const [requestSeries, setRequestSeries] = useState(null);
   const [requestSeriesLoading, setRequestSeriesLoading] = useState(true);
   const [requestSeriesError, setRequestSeriesError] = useState('');
@@ -311,20 +315,41 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
     }
   }, [requestStatsWindow]);
 
+  const fetchPerformancePeers = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/backends`);
+      if (!res.ok) return;
+      const { backends } = await res.json();
+      const peers = backends.filter(backend => backend.enabled && backend.tested)
+        .map(({ id, name }) => ({ id, name }));
+      setJsonStateIfChanged(setPerformancePeers, performancePeersJsonRef, peers);
+    } catch (err) {
+      console.error('Failed to fetch performance peers:', err);
+    }
+  }, []);
+
   const fetchRequestSeries = useCallback(async () => {
+    const fetchId = ++requestSeriesFetchId.current;
     setRequestSeriesLoading(true);
     setRequestSeriesError('');
     try {
-      const res = await fetch(`${API_BASE}/analytics/request-series?window=${requestStatsWindow}`);
+      const query = new URLSearchParams({ window: requestStatsWindow });
+      if (performancePeer) query.set('peer', performancePeer);
+      const res = await fetch(`${API_BASE}/analytics/request-series?${query}`);
       if (!res.ok) throw new Error(`Performance history returned HTTP ${res.status}`);
-      setJsonStateIfChanged(setRequestSeries, requestSeriesJsonRef, await res.json());
+      const data = await res.json();
+      if (fetchId === requestSeriesFetchId.current) {
+        setJsonStateIfChanged(setRequestSeries, requestSeriesJsonRef, data);
+      }
     } catch (err) {
       console.error('Failed to fetch performance history:', err);
-      setRequestSeriesError('Performance history is temporarily unavailable.');
+      if (fetchId === requestSeriesFetchId.current) {
+        setRequestSeriesError('Performance history is temporarily unavailable.');
+      }
     } finally {
-      setRequestSeriesLoading(false);
+      if (fetchId === requestSeriesFetchId.current) setRequestSeriesLoading(false);
     }
-  }, [requestStatsWindow]);
+  }, [requestStatsWindow, performancePeer]);
 
   const fetchHistory = useCallback(async () => {
     try {
@@ -346,7 +371,8 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
   useVisiblePolling(fetchModelBreakdown, 30000);
   // Request stats aggregate the per-request store — equally slow refresh.
   useVisiblePolling(fetchRequestStats, 30000, { refreshKey: requestStatsWindow });
-  useVisiblePolling(fetchRequestSeries, 30000, { refreshKey: requestStatsWindow });
+  useVisiblePolling(fetchPerformancePeers, 30000);
+  useVisiblePolling(fetchRequestSeries, 30000, { refreshKey: `${requestStatsWindow}:${performancePeer}` });
 
   // Fullscreen mode
   const enterFullscreen = useCallback(() => {
@@ -1942,6 +1968,20 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             Per-model Performance History
             <span className="chart-value">distinct measurements · scenario-aware</span>
           </h4>
+          {performancePeers.length > 0 && (
+            <label>
+              Node{' '}
+              <select value={performancePeer} onChange={event => {
+                requestSeriesFetchId.current++;
+                setRequestSeriesLoading(true);
+                setJsonStateIfChanged(setRequestSeries, requestSeriesJsonRef, null);
+                setPerformancePeer(event.target.value);
+              }}>
+                <option value="">This node</option>
+                {performancePeers.map(peer => <option key={peer.id} value={peer.id}>{peer.name}</option>)}
+              </select>
+            </label>
+          )}
           <MemoModelPerformanceHistory
             requestSeries={requestSeries}
             loading={requestSeriesLoading}

@@ -7,7 +7,8 @@
 // engines behind one EXCLUSIVE_ENGINES handle; Strata runs on the HIP backend
 // here), manages models and configuration, and
 // persists operational analytics, including distinct per-request decode,
-// prefill, first-token, cache, workload, and speculative-decoding evidence.
+// prefill, first-token, cache, workload, and speculative-decoding evidence. It also
+// retrieves generation history from configured peers for the dashboard.
 // Mutable resources are resolved through the
 // package-safe runtime path contract so installed application files stay immutable.
 // Engine shutdown is ownership-scoped so passive secondary manager instances
@@ -12637,12 +12638,43 @@ app.get('/api/analytics/request-stats', (req, res) => {
 // Chronological per-request measurements for one model or all models. This is
 // intentionally separate from request-stats so the established aggregate
 // response remains backward-compatible for existing dashboard/CLI consumers.
-app.get('/api/analytics/request-series', (req, res) => {
+app.get('/api/analytics/request-series', async (req, res) => {
   const window = req.query.window || '24h';
   const model = typeof req.query.model === 'string' && req.query.model.length > 0
     ? req.query.model
     : null;
-  res.json(buildRequestSeries(requestSamples, { now: Date.now(), window, model }));
+  const peer = req.query.peer;
+  if (peer === undefined) {
+    return res.json(buildRequestSeries(requestSamples, { now: Date.now(), window, model }));
+  }
+
+  const backend = config.backends?.directory?.find(
+    entry => entry.id === peer && entry.enabled && entry.tested
+  );
+  if (!backend) return res.status(404).json({ error: 'Analytics peer not found' });
+
+  try {
+    const endpoint = new URL('/api/analytics/request-series', backend.url);
+    if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('Unsupported peer protocol');
+    endpoint.searchParams.set('window', window);
+    if (model) endpoint.searchParams.set('model', model);
+    const apiKey = backend.apiKeyEnvVar ? process.env[backend.apiKeyEnvVar] : null;
+    const response = await fetch(endpoint, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) throw new Error('Peer analytics unavailable');
+    const series = await response.json();
+    if (typeof series?.window !== 'string' || !Array.isArray(series.models)
+      || !Array.isArray(series.workloads) || !Array.isArray(series.points)) {
+      throw new Error('Invalid peer analytics response');
+    }
+    return res.json({ window: series.window, model: series.model ?? null,
+      models: series.models, workloads: series.workloads, points: series.points });
+  } catch {
+    return res.status(502).json({ error: 'Peer performance history is unavailable' });
+  }
 });
 
 app.get('/api/analytics/crashes', (req, res) => {
