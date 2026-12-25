@@ -206,7 +206,7 @@ async function startFakeRouter() {
     if (url.pathname === '/v1/chat/completions' || url.pathname === '/v1/completions') {
       const body = await readJson(request);
       if (body.model === QWEN4) {
-        slotOwner = body.messages[0].content;
+        slotOwner = body.messages.find(message => message.role === 'user').content;
         cacheOptOut = body.cache_prompt === false;
       }
       const family = url.pathname.includes('/chat/') ? 'chat' : 'completion';
@@ -598,4 +598,30 @@ test('vetted Qwen4 text chats restore their own snapshot after another chat disp
   assert.equal((await chat('conversation-b', { cache_prompt: false })).status, 200);
   assert.equal(restoredOwner, undefined);
   assert.equal(cacheOptOut, true);
+});
+
+
+test('resumed OpenCode sessions retain their disk lineage when the system prompt changes', async () => {
+  const chat = (session, owner, instructions) => managerJson('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-opencode-session-id': session },
+    body: JSON.stringify({
+      model: QWEN4,
+      messages: [
+        { role: 'system', content: instructions },
+        { role: 'user', content: owner },
+      ],
+      max_tokens: 5,
+    }),
+  });
+  const sessionA = 'ses_eFA7c31d9e1Dk7FkMHqSfT';
+  const sessionB = 'ses_aFA7c31d9e1Dk7FkMHqSfT';
+  assert.equal((await chat(sessionA, 'opencode-a', 'Initial project instructions')).status, 200);
+  await waitForSnapshot('opencode-a');
+  assert.equal((await chat(sessionB, 'opencode-b', 'An unrelated project')).status, 200);
+  await waitForSnapshot('opencode-b');
+
+  restoredOwner = undefined;
+  assert.equal((await chat(sessionA, 'opencode-a', 'Updated project instructions')).status, 200);
+  assert.equal(restoredOwner, 'opencode-a');
 });
