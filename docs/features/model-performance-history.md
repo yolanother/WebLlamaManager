@@ -1,14 +1,15 @@
 # Per-model performance history
 
 The Dashboard's **Model Performance History** panel plots individual generation
-requests for one model at a time. It keeps unlike measurements on separate chart
-tabs so prompt processing, time to first token, decode speed, and speculative
-acceptance cannot be mistaken for one another.
+requests for one model at a time. Its default **Prefill vs decode** chart
+compares prompt processing and token generation in tokens per second. Separate
+views show each rate, time to first token, and speculative draft acceptance.
 
 ## Measurements
 
 | View | API field | Unit | Meaning |
 |---|---|---|---|
+| Prefill vs decode | See phase comparison below | tokens/second | Compares the two rates reported by the engine for each request |
 | Decode tok/s | `decodeTps` | generated tokens/second | llama.cpp `predicted_per_second`, or the Manager's completion-token/wall-time fallback when engine timings are unavailable |
 | Prompt tok/s | `promptTps` | prompt tokens/second | llama.cpp `prompt_per_second`; unavailable for historical or remote rows that did not report it |
 | TTFT | `ttftMs` | milliseconds | engine-reported prompt/prefill time; this is not queue wait |
@@ -17,6 +18,10 @@ acceptance cannot be mistaken for one another.
 Every point also includes its stored model key, display model/backend, timestamp,
 and peak same-model concurrency (`slots`). Missing evidence is `null`, never an
 invented zero.
+
+The comparison uses engine-reported prompt and decode timings. A missing
+measurement leaves a gap in its series. The standalone decode view retains
+the completion-token/wall-time fallback for requests without decode timings.
 
 ## Scenario labels
 
@@ -111,8 +116,12 @@ own data with a bounded timeout.
 
 ## Dashboard behavior
 
-Choose a model, workload/scenario, and one metric. The line chart and its tooltip
-use only that metric's unit. The chronological table below the chart exposes all
-four measurements and labels for keyboard, screen-reader, and exact-value use.
-Loading, empty, and unavailable states are explicit; the responsive panel uses
-the same glass-panel and chart patterns as the rest of the Dashboard.
+Choose a model and scenario, then select a comparison or single-metric chart.
+Use the chronological table for exact values and scenario labels.
+
+For new requests served by local llama.cpp, the instance filter narrows the
+history to a model runtime, and the GPU filter narrows it to confirmed device
+placements. Historical samples and forwarded requests without placement
+evidence remain available in the unfiltered history. A multi-GPU placement
+appears as a group with the throughput of the whole request. Use the individual
+GPU resource charts to inspect device utilization, power, memory, and temperature.

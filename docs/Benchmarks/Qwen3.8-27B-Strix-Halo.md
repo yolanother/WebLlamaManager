@@ -86,8 +86,9 @@ decode. The public 100+ tok/s reports are repetition-sensitive, so the acceptanc
 goal is either a reproducible 100+ result with its scenario disclosed or a
 documented measured ceiling after a meaningful tuning sweep.
 
-The Dashboard's **Model Performance History** panel graphs one unit at a time and
-can filter this exact model and workload. The agent-readable equivalent is:
+The Dashboard's **Model Performance History** panel compares engine-reported
+prefill and decode rates and can filter this exact model and workload. The
+agent-readable equivalent is:
 
 ```bash
 llm request GET /api/analytics/request-series \
