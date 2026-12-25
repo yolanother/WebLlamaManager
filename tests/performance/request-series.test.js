@@ -601,6 +601,8 @@ test('vetted Qwen4 text chats restore their own snapshot after another chat disp
   assert.equal((await chat('conversation-b', { cache_prompt: false })).status, 200);
   assert.equal(restoredOwner, undefined);
   assert.equal(cacheOptOut, true);
+  assert.equal((await chat('conversation-a')).status, 200);
+  assert.equal(restoredOwner, 'conversation-a', 'opted-out generation displaced the physical slot');
 });
 
 

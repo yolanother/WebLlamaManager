@@ -836,8 +836,8 @@ async function probeSlotCount(model) {
 }
 
 /** Resolve and assign a scope-safe, stable conversation lineage. */
-function lookupOrAssignSlot(model, body, headers, slotCount = llamaSlotCount) {
-  const openCodeSession = headers?.['x-opencode-session-id'];
+function lookupOrAssignSlot(model, body, headers, slotCount = llamaSlotCount, useOpenCodeSession = false) {
+  const openCodeSession = useOpenCodeSession ? headers?.['x-opencode-session-id'] : undefined;
   const openCodeKey = typeof openCodeSession === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(openCodeSession)
     ? `opencode:${openCodeSession}` : undefined;
   const identity = deriveConversationCacheIdentity({
@@ -985,6 +985,9 @@ async function maybeRestoreSlot(model, slotAssignment) {
   return false;
 }
 
+// Last generation verified to own each vetted physical slot.
+const vettedSlotOwners = new Map();
+
 /**
  * Read the trusted local slot task ids for a serialized generation.
  * @param {string} model Concrete router model id.
@@ -1019,6 +1022,10 @@ async function saveSlotAfterRequest(model, assignment, before) {
     || after.some(slot => slot.is_processing || (slot.id !== next.id
       && before.find(previous => previous.id === slot.id)?.id_task !== slot.id_task))) return;
 
+  vettedSlotOwners.set(`${model}:${assignment.slotId}`, {
+    task: next.id_task,
+    lineage: assignment.lineageKey,
+  });
   const filename = slotCacheFilename(`${assignment.key}:${assignment.compatibilityHash}`);
   const staging = slotCacheFilename(randomUUID());
   const stagePath = join(SLOT_SAVE_DIR, staging);
@@ -15946,8 +15953,12 @@ async function handleChatCompletions(req, res) {
     if (vettedTextSlots) {
       const slots = await readPersistenceSlots(requestedModel);
       if (slots?.length && slots.every(slot => !slot.is_processing)) {
-        slotAssignment = lookupOrAssignSlot(requestedModel, affinityBody, req.headers, slots.length);
+        slotAssignment = lookupOrAssignSlot(requestedModel, affinityBody, req.headers, slots.length, true);
         if (slotAssignment) {
+          const physicalSlot = slots.find(slot => slot.id === slotAssignment.slotId);
+          const owner = vettedSlotOwners.get(`${requestedModel}:${slotAssignment.slotId}`);
+          slotAssignment.hit &&= owner?.task === physicalSlot?.id_task
+            && owner?.lineage === slotAssignment.lineageKey;
           proxyBody.id_slot = slotAssignment.slotId;
           proxyBody.cache_prompt = cacheEnabled;
         }
