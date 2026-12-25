@@ -4,8 +4,9 @@
 //
 // Boots the real manager against disposable runtime paths and a fake local
 // llama.cpp router. The suite verifies historical-row compatibility, distinct
-// nullable measurements, model/window filters, workload normalization, and
-// end-to-end timing persistence, peer request history, and fleet model counts, and per-peer dashboard telemetry.
+// nullable phase rates, serving placement, model/window filters, and workload
+// normalization. It also checks timing persistence, peer history, fleet model
+// counts, and per-peer dashboard telemetry.
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -215,6 +216,10 @@ async function startFakeRouter() {
       const family = url.pathname.includes('/chat/') ? 'chat' : 'completion';
       const kind = `${family}-${body.stream ? 'stream' : 'json'}`;
       const timings = timingsFor(kind);
+      if (body.prompt === 'without-decode-rate') {
+        timings.prompt_per_second = 602;
+        delete timings.predicted_per_second;
+      }
       const usage = {
         prompt_tokens: timings.prompt_n,
         completion_tokens: timings.predicted_n,
@@ -314,6 +319,9 @@ before(async () => {
       ts: now - 2 * 86400000, m: 'archive-model', b: 'local', tps: 9,
       ttft: 200, dur: 1000, pt: 10, ct: 5, cached: 0,
       prompt_per_second: 20, draft_n_accepted: 1, draft_n: 2,
+      measuredDecodeTps: 8.5,
+      instanceId: 'archive-instance',
+      gpuDevices: ['0000:01:00.0', '0000:02:00.0'],
     },
   ];
   writeFileSync(REQUESTS_PATH, seeded.map(row => JSON.stringify(row)).join('\n') + '\n');
@@ -395,7 +403,10 @@ test('request-series exposes chronological, nullable, scenario-aware per-model p
     isRemote: true,
     slots: 1,
     decodeTps: 12.5,
+    measuredDecodeTps: null,
     promptTps: null,
+    instanceId: null,
+    gpuDevices: null,
     ttftMs: null,
     draftAccepted: null,
     draftTotal: null,
@@ -419,6 +430,18 @@ test('request-series exposes chronological, nullable, scenario-aware per-model p
   assert.equal(warm.cacheState, 'warm-prefix');
   assert.equal(warm.draftAcceptance, null, 'a zero draft total has no acceptance measurement');
   assert.equal(warm.workload, 'general', 'unsupported persisted workloads normalize safely');
+});
+
+test('request-series preserves measured rates and the complete serving GPU group', async () => {
+  const { status, body } = await managerJson('/api/analytics/request-series?window=all&model=archive-model');
+  assert.equal(status, 200);
+  assert.equal(body.points.length, 1);
+  const [point] = body.points;
+  assert.equal(point.decodeTps, 9, 'legacy throughput remains available');
+  assert.equal(point.measuredDecodeTps, 8.5, 'phase rate comes from the engine measurement');
+  assert.equal(point.promptTps, 20);
+  assert.equal(point.instanceId, 'archive-instance');
+  assert.deepEqual(point.gpuDevices, ['0000:01:00.0', '0000:02:00.0']);
 });
 
 test('request-series filters by supported time window and exact stored model key', async () => {
@@ -482,6 +505,27 @@ test('local generation paths persist final llama.cpp timings and normalized work
   assert.deepEqual(liveRows.map(row => row.draft_n).sort((a, b) => a - b), [9, 10, 11, 12]);
   assert.equal(liveRows.find(row => row.prompt_per_second === 501).workload, 'repetition-assisted');
   assert.equal(liveRows.find(row => row.prompt_per_second === 502).workload, 'general');
+
+  const { status, body } = await managerJson('/api/analytics/request-series?window=24h');
+  assert.equal(status, 200);
+  const points = body.points.filter(point => point.name === FIXTURE_MODEL && point.promptTps >= 501);
+  assert.deepEqual(points.map(point => point.measuredDecodeTps).sort((a, b) => a - b), [101, 102, 103, 104]);
+  assert.ok(points.every(point => point.gpuDevices === null), 'external fixture has no confirmed GPU assignment');
+});
+
+test('phase comparison does not substitute fallback throughput for a missing engine decode rate', async () => {
+  const completed = await managerJson('/api/v1/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: FIXTURE_MODEL, prompt: 'without-decode-rate', max_tokens: 5 }),
+  });
+  assert.equal(completed.status, 200);
+  const { status, body } = await managerJson('/api/analytics/request-series?window=24h');
+  assert.equal(status, 200);
+  const point = body.points.find(point => point.name === FIXTURE_MODEL && point.promptTps === 602);
+  assert.ok(point, 'completion is included in phase history');
+  assert.ok(point.decodeTps > 0, 'the legacy estimated rate is still present');
+  assert.equal(point.measuredDecodeTps, null);
 });
 
 test('request-series is discoverable from the canonical OpenAPI catalog', async () => {
