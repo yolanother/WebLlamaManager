@@ -28,6 +28,7 @@ const REPO_ROOT = resolve(HERE, '../..');
 const QWEN4 = 'ggml-org_Qwen4-35B-A3B-GGUF';
 const snapshotOwners = new Map();
 let slotOwner;
+let slotTaskId = 0;
 let restoredOwner;
 let cacheOptOut;
 const FIXTURE_MODEL = 'Qwen3.8-27B-UD-Q4_K_XL.gguf';
@@ -176,7 +177,7 @@ async function startFakeRouter() {
     }
     if (url.pathname === '/slots') {
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify([{ id: 0, n_ctx: 8192, n_past: slotOwner ? 10 : 0, is_processing: false }]));
+      response.end(JSON.stringify([{ id: 0, n_ctx: 8192, n_prompt_tokens: slotOwner ? 10 : 0, id_task: slotTaskId, is_processing: false }]));
       return;
     }
     if (url.pathname === '/tokenize') {
@@ -190,15 +191,16 @@ async function startFakeRouter() {
         snapshotOwners.set(body.filename, slotOwner);
         mkdirSync(join(WORK, 'slots'), { recursive: true });
         writeFileSync(join(WORK, 'slots', body.filename), slotOwner || '');
-        response.end(JSON.stringify({ n_saved: 10 }));
+        response.end(JSON.stringify({ id_slot: 0, n_saved: 10 }));
         return;
       }
       if (body.model === QWEN4 && url.searchParams.get('action') === 'restore') {
-        restoredOwner = snapshotOwners.get(body.filename);
+        restoredOwner = readFileSync(join(WORK, "slots", body.filename), "utf8");
         slotOwner = restoredOwner;
         response.end(JSON.stringify({ n_restored: restoredOwner ? 10 : 0 }));
         return;
       }
+      if (body.model === QWEN4 && url.searchParams.get('action') === 'erase') slotOwner = undefined;
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ success: true }));
       return;
@@ -206,6 +208,7 @@ async function startFakeRouter() {
     if (url.pathname === '/v1/chat/completions' || url.pathname === '/v1/completions') {
       const body = await readJson(request);
       if (body.model === QWEN4) {
+        slotTaskId++;
         slotOwner = body.messages.find(message => message.role === 'user').content;
         cacheOptOut = body.cache_prompt === false;
       }
