@@ -25,6 +25,11 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
+const QWEN4 = 'ggml-org_Qwen4-35B-A3B-GGUF';
+const snapshotOwners = new Map();
+let slotOwner;
+let restoredOwner;
+let cacheOptOut;
 const FIXTURE_MODEL = 'Qwen3.8-27B-UD-Q4_K_XL.gguf';
 const WORK = mkdtempSync(join(tmpdir(), 'llama-performance-series-'));
 const DATA_DIR = join(WORK, 'data');
@@ -156,13 +161,22 @@ async function startFakeRouter() {
           id: FIXTURE_MODEL,
           object: 'model',
           status: { value: 'loaded', args: ['--ctx-size', '8192'] },
+        }, {
+          id: QWEN4,
+          object: 'model',
+          architecture: { input_modalities: ['text', 'image'] },
+          status: { value: 'loaded', args: ['--ctx-size', '8192', '--mmproj', 'vision.gguf'] },
         }],
       }));
       return;
     }
+    if (url.pathname === '/props') {
+      response.end(JSON.stringify({ build_info: 'b13057-05446fd8b', modalities: { vision: true } }));
+      return;
+    }
     if (url.pathname === '/slots') {
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify([{ id: 0, n_ctx: 8192, n_past: 0, is_processing: false }]));
+      response.end(JSON.stringify([{ id: 0, n_ctx: 8192, n_past: slotOwner ? 10 : 0, is_processing: false }]));
       return;
     }
     if (url.pathname === '/tokenize') {
@@ -170,13 +184,31 @@ async function startFakeRouter() {
       response.end(JSON.stringify({ tokens: [1, 2, 3] }));
       return;
     }
-    if (url.pathname.startsWith('/slots/')) {
+    if (url.pathname.startsWith('/slots/') && request.method === 'POST') {
+      const body = await readJson(request);
+      if (body.model === QWEN4 && url.searchParams.get('action') === 'save') {
+        snapshotOwners.set(body.filename, slotOwner);
+        mkdirSync(join(WORK, 'slots'), { recursive: true });
+        writeFileSync(join(WORK, 'slots', body.filename), slotOwner || '');
+        response.end(JSON.stringify({ n_saved: 10 }));
+        return;
+      }
+      if (body.model === QWEN4 && url.searchParams.get('action') === 'restore') {
+        restoredOwner = snapshotOwners.get(body.filename);
+        slotOwner = restoredOwner;
+        response.end(JSON.stringify({ n_restored: restoredOwner ? 10 : 0 }));
+        return;
+      }
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ success: true }));
       return;
     }
     if (url.pathname === '/v1/chat/completions' || url.pathname === '/v1/completions') {
       const body = await readJson(request);
+      if (body.model === QWEN4) {
+        slotOwner = body.messages[0].content;
+        cacheOptOut = body.cache_prompt === false;
+      }
       const family = url.pathname.includes('/chat/') ? 'chat' : 'completion';
       const kind = `${family}-${body.stream ? 'stream' : 'json'}`;
       const timings = timingsFor(kind);
@@ -324,6 +356,7 @@ before(async () => {
       LLAMA_MANAGER_CONFIG_DIR: join(WORK, 'etc'),
       LLAMA_MANAGER_DATA_DIR: DATA_DIR,
       LLAMA_MANAGER_CACHE_DIR: join(WORK, 'cache'),
+      SLOT_SAVE_PATH: join(WORK, 'slots'),
       LLAMA_MANAGER_TEST_NODE_MODULES: dependencyDirectory(),
       NODE_PATH: dependencyDirectory(),
     },
@@ -527,4 +560,42 @@ test('peer dashboard metrics forward only supported query fields and reject unco
     const { status } = await managerJson(`/api/analytics/peer/${id}/${metric}`);
     assert.ok(status >= 400, `${id}/${metric} returned HTTP ${status}`);
   }
+});
+
+
+/** Wait for the asynchronous slot save without racing the next request. */
+async function waitForSnapshot(owner) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if ([...snapshotOwners.values()].includes(owner)) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.fail(`No disk snapshot was saved for ${owner}`);
+}
+
+test('vetted Qwen4 text chats restore their own snapshot after another chat displaces the slot', async () => {
+  const chat = (owner, extra = {}) => managerJson('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: QWEN4,
+      conversation_cache_key: owner,
+      messages: [{ role: 'user', content: owner }],
+      max_tokens: 5,
+      ...extra,
+    }),
+  });
+
+  assert.equal((await chat('conversation-a')).status, 200);
+  await waitForSnapshot('conversation-a');
+  assert.equal((await chat('conversation-b')).status, 200);
+  await waitForSnapshot('conversation-b');
+  assert.equal(slotOwner, 'conversation-b');
+
+  assert.equal((await chat('conversation-a')).status, 200);
+  assert.equal(restoredOwner, 'conversation-a');
+
+  restoredOwner = undefined;
+  assert.equal((await chat('conversation-b', { cache_prompt: false })).status, 200);
+  assert.equal(restoredOwner, undefined);
+  assert.equal(cacheOptOut, true);
 });
