@@ -1968,7 +1968,7 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             Per-model Performance History
             <span className="chart-value">distinct measurements · scenario-aware</span>
           </h4>
-          {performancePeers.length > 0 && (
+          {(performancePeers.length > 0 || performancePeer) && (
             <label>
               Node{' '}
               <select value={performancePeer} onChange={event => {
@@ -1978,6 +1978,9 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
                 setPerformancePeer(event.target.value);
               }}>
                 <option value="">This node</option>
+                {performancePeer && !performancePeers.some(peer => peer.id === performancePeer) && (
+                  <option value={performancePeer} disabled>Unavailable node</option>
+                )}
                 {performancePeers.map(peer => <option key={peer.id} value={peer.id}>{peer.name}</option>)}
               </select>
             </label>
