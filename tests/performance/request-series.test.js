@@ -5,7 +5,7 @@
 // Boots the real manager against disposable runtime paths and a fake local
 // llama.cpp router. The suite verifies historical-row compatibility, distinct
 // nullable measurements, model/window filters, workload normalization, and
-// end-to-end timing persistence, peer request history, and fleet model counts.
+// end-to-end timing persistence, peer request history, and fleet model counts, and per-peer dashboard telemetry.
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,6 +34,13 @@ let fakeRouter;
 let manager;
 let apiPort;
 let managerLog = '';
+const peerTelemetryQueries = new Map();
+const PEER_STATS = {
+  activeModel: 'Qwen4',
+  cpu: { temperature: 72 },
+  gpu: { temperature: 64 },
+  queue: { active: 1, pending: 0 },
+};
 let peerQuery;
 let peerModelsQuery;
 const PEER_WINDOWS = {
@@ -121,6 +128,19 @@ async function startFakeRouter() {
         { name: 'Qwen4', model: 'Qwen4', backend: null, isRemote: false, windows: PEER_WINDOWS },
         { name: 'Other/Qwen4', model: 'Qwen4', backend: 'Other', isRemote: true, windows: PEER_WINDOWS },
       ] }));
+      return;
+    }
+    const telemetry = {
+      '/api/stats': PEER_STATS,
+      '/api/analytics': { tokens: [] },
+      '/api/analytics/history': { points: [] },
+      '/api/analytics/crashes': { crashes: [] },
+      '/api/analytics/request-stats': { models: [] },
+    };
+    if (Object.hasOwn(telemetry, url.pathname)) {
+      peerTelemetryQueries.set(url.pathname, Object.fromEntries(url.searchParams));
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(telemetry[url.pathname]));
       return;
     }
     if (url.pathname === '/health') {
@@ -472,4 +492,39 @@ test('fleet model breakdown uses peer owner windows and preserves locally observ
     assert.deepEqual(fleetModels[key], localModels[key], `changed local observation for ${key}`);
   }
   assert.deepEqual(await managerJson('/api/analytics/models'), local);
+});
+
+
+test('peer overview includes live node stats and isolates an unavailable peer', async () => {
+  const { status, body } = await managerJson('/api/analytics/peers?peer=offline&fleet=1');
+  assert.equal(status, 200);
+  const peers = Object.fromEntries(body.peers.map(peer => [peer.id, peer]));
+  assert.equal(peers.peer.name, 'Drakemore');
+  assert.deepEqual(peers.peer.stats, PEER_STATS);
+  assert.equal(peers.offline.stats, null);
+  assert.equal(peers.disabled, undefined);
+  assert.equal(peers.untested, undefined);
+  assert.deepEqual(peerTelemetryQueries.get('/api/stats'), {});
+});
+
+test('peer dashboard metrics forward only supported query fields and reject unconfigured routes', async () => {
+  const metrics = [
+    ['stats', '/api/stats', {}, PEER_STATS],
+    ['live', '/api/analytics', { minutes: '10' }, { tokens: [] }],
+    ['history', '/api/analytics/history', { range: '1d' }, { points: [] }],
+    ['crashes', '/api/analytics/crashes', { range: '1d' }, { crashes: [] }],
+    ['request-stats', '/api/analytics/request-stats', { window: '7d' }, { models: [] }],
+    ['request-series', '/api/analytics/request-series', { window: '7d', model: 'peer-model' }, PEER_SERIES],
+  ];
+  const query = '?minutes=10&range=1d&window=7d&model=peer-model&peer=offline&fleet=1&extra=ignored';
+  for (const [metric, path, expectedQuery, expectedBody] of metrics) {
+    const { status, body } = await managerJson(`/api/analytics/peer/peer/${metric}${query}`);
+    assert.equal(status, 200, metric);
+    assert.deepEqual(body, expectedBody, metric);
+    assert.deepEqual(metric === 'request-series' ? peerQuery : peerTelemetryQueries.get(path), expectedQuery);
+  }
+  for (const [id, metric] of [['peer', 'config'], ['missing', 'stats'], ['disabled', 'stats'], ['untested', 'stats'], ['offline', 'stats']]) {
+    const { status } = await managerJson(`/api/analytics/peer/${id}/${metric}`);
+    assert.ok(status >= 400, `${id}/${metric} returned HTTP ${status}`);
+  }
 });
