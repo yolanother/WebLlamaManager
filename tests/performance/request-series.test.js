@@ -37,6 +37,8 @@ let managerLog = '';
 let peerQuery;
 const PEER_SERIES = {
   window: '7d',
+  model: 'peer-model',
+  workloads: [],
   models: [{ name: 'peer-model', model: 'peer-model', backend: null }],
   points: [{ name: 'peer-model', model: 'peer-model', timestamp: 123, decodeTps: 44 }],
 };
@@ -246,7 +248,7 @@ before(async () => {
   writeFileSync(REQUESTS_PATH, seeded.map(row => JSON.stringify(row)).join('\n') + '\n');
   const llamaPort = await startFakeRouter();
   const unavailablePort = await unusedPort();
-  const peerUrl = `http://127.0.0.1:${llamaPort}/v1`;
+  const peerUrl = `http://127.0.0.1:${llamaPort}/api/v1`;
   writeFileSync(CONFIG_PATH, JSON.stringify({
     autoStart: false,
     presetsSeeded: true,
