@@ -37,16 +37,26 @@ Only `repetition-assisted` is accepted as a special label; absent or unsupported
 values normalize to `general`. This prevents warm repeated-prefix headline rates
 from being presented as general novel-text decode performance.
 
-## Node selection
+## Fleet status and node selection
 
-The dashboard starts with the connected Manager's history. On Frostburn, choose
-**Drakemore** in the node selector to see completed generations recorded by
-Drakemore, including requests sent directly there. The selected time window and
-model filter apply to that node's history.
+The fleet status summary shows each host's active model, GPU and CPU
+temperatures, and queue load. If a peer cannot provide telemetry, its readings
+are unavailable and the other hosts' summaries remain visible.
 
-Totals describe the selected node's records. A request forwarded by Frostburn
-can appear in Frostburn's history and in Drakemore's history because both nodes
-handled it. The dashboard does not add those views together.
+**Performance Analytics** starts on **This node**. On Frostburn, select
+**Drakemore** to see that host's live and historical temperature, GPU load and
+power, memory, queue, context, token usage, and generation graphs. Model request
+statistics and per-model performance history also follow the selected host.
+The time window and model filter apply to that host's history, including
+requests sent directly there.
+
+Host operations and model controls still apply to the connected Manager.
+If the selected peer goes offline or lacks a metric, choose **This node**
+to return to the connected host's data.
+
+A forwarded request can appear in both hosts' per-request histories. These
+graphs show the selected host's own records. The fleet table below uses the
+serving node's counters when available.
 
 ## Average tok/s by Time Window
 
@@ -92,6 +102,12 @@ To read another Manager from the same dashboard API, add
 enabled, tested Llama Manager backend. A peer lookup reads that Manager's own
 history even when the two Managers list each other as backends. If the peer is
 unreachable, switch to the local node to view its history.
+
+The dashboard reads fleet summaries from `GET /api/analytics/peers`. Use
+`GET /api/analytics/peer/:id/:metric` for a configured, enabled, tested peer.
+Supported read-only metrics are `stats`, `live`, `history`, `crashes`,
+`request-stats`, and `request-series`. Each peer lookup requests that host's
+own data with a bounded timeout.
 
 ## Dashboard behavior
 
