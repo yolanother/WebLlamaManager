@@ -5,7 +5,7 @@
 // Boots the real manager against disposable runtime paths and a fake local
 // llama.cpp router. The suite verifies historical-row compatibility, distinct
 // nullable measurements, model/window filters, workload normalization, and
-// end-to-end timing persistence for streaming and non-streaming generation.
+// end-to-end timing persistence and isolated peer request history.
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,6 +34,12 @@ let fakeRouter;
 let manager;
 let apiPort;
 let managerLog = '';
+let peerQuery;
+const PEER_SERIES = {
+  window: '7d',
+  models: [{ name: 'peer-model', model: 'peer-model', backend: null }],
+  points: [{ name: 'peer-model', model: 'peer-model', timestamp: 123, decodeTps: 44 }],
+};
 
 /** Locate dependencies from this worktree or the primary checkout that owns it. */
 function dependencyDirectory() {
@@ -93,6 +99,12 @@ function timingsFor(kind) {
 async function startFakeRouter() {
   fakeRouter = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
+    if (url.pathname === '/api/analytics/request-series') {
+      peerQuery = Object.fromEntries(url.searchParams);
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(PEER_SERIES));
+      return;
+    }
     if (url.pathname === '/health') {
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ status: 'ok' }));
@@ -232,6 +244,9 @@ before(async () => {
     },
   ];
   writeFileSync(REQUESTS_PATH, seeded.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const llamaPort = await startFakeRouter();
+  const unavailablePort = await unusedPort();
+  const peerUrl = `http://127.0.0.1:${llamaPort}/v1`;
   writeFileSync(CONFIG_PATH, JSON.stringify({
     autoStart: false,
     presetsSeeded: true,
@@ -241,10 +256,14 @@ before(async () => {
     maxConcurrentRequests: 1,
     logFilters: [],
     presets: {},
-    backends: { enabled: false, directory: [] },
+    backends: { enabled: true, directory: [
+      { id: 'peer', name: 'Drakemore', url: peerUrl, enabled: true, tested: true },
+      { id: 'disabled', name: 'Disabled', url: peerUrl, enabled: false, tested: true },
+      { id: 'untested', name: 'Untested', url: peerUrl, enabled: true, tested: false },
+      { id: 'offline', name: 'Offline', url: `http://127.0.0.1:${unavailablePort}/v1`, enabled: true, tested: true },
+    ] },
   }));
 
-  const llamaPort = await startFakeRouter();
   apiPort = await unusedPort();
   manager = spawn(process.execPath, [
     '--experimental-loader', join(HERE, 'worktree-module-loader.mjs'),
@@ -392,4 +411,24 @@ test('request-series is discoverable from the canonical OpenAPI catalog', async 
   const { status, body } = await managerJson('/api/openapi.json');
   assert.equal(status, 200);
   assert.ok(body.paths?.['/api/analytics/request-series']?.get, 'machine API catalog exposes the series endpoint');
+});
+
+
+test('configured peer history returns the peer series without changing local history', async () => {
+  const local = await managerJson('/api/analytics/request-series?window=7d');
+  const peer = await managerJson('/api/analytics/request-series?peer=peer&window=7d&model=peer-model');
+  assert.equal(local.status, 200);
+  assert.equal(peer.status, 200);
+  assert.deepEqual(peer.body.points, PEER_SERIES.points);
+  assert.deepEqual(peerQuery, { window: '7d', model: 'peer-model' });
+  assert.deepEqual(await managerJson('/api/analytics/request-series?window=7d'), local);
+});
+
+test('unconfigured, disabled and untested peers are rejected and offline peers leave local history available', async () => {
+  for (const peer of ['missing', 'disabled', 'untested', 'offline']) {
+    const result = await managerJson(`/api/analytics/request-series?peer=${peer}`);
+    assert.ok(result.status >= 400, `${peer} returned HTTP ${result.status}`);
+  }
+  const local = await managerJson('/api/analytics/request-series?window=7d');
+  assert.equal(local.status, 200);
 });
