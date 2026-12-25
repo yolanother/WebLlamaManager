@@ -15949,7 +15949,7 @@ async function handleChatCompletions(req, res) {
         slotAssignment = lookupOrAssignSlot(requestedModel, affinityBody, req.headers, slots.length);
         if (slotAssignment) {
           proxyBody.id_slot = slotAssignment.slotId;
-          proxyBody.cache_prompt = true;
+          proxyBody.cache_prompt = cacheEnabled;
         }
       }
     }
