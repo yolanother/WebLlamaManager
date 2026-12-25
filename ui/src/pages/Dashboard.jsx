@@ -1873,7 +1873,6 @@ function Dashboard({ stats, activeRequest, kiosk = false }) {
             <MemoModelTpsRankChart
               modelBreakdown={modelBreakdown}
               window="all"
-              height={220}
             />
           </div>
 

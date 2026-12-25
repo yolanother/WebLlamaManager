@@ -2842,7 +2842,7 @@ function flushAnalyticsMinute() {
     mtps: (() => {
       const byModel = {};
       for (const p of tokenPoints) {
-        if (!p.model || p.tokensPerSecond <= 0) continue;
+        if (!p.model || !isRankingThroughput(p.tokensPerSecond)) continue;
         if (!byModel[p.model]) byModel[p.model] = { sum: 0, count: 0 };
         byModel[p.model].sum += p.tokensPerSecond;
         byModel[p.model].count++;
@@ -3225,6 +3225,18 @@ function firstFiniteMeasurement(...values) {
  */
 function requestWorkload(req) {
   return normalizeWorkload(req.get('X-Llama-Manager-Workload'));
+}
+
+/** Upper bound in tok/s for samples used by model speed rankings. */
+const MAX_RANKING_TOKENS_PER_SECOND = 10_000;
+
+/**
+ * Check whether a raw rate or historical bucket can contribute to a ranking.
+ * @param {unknown} rate Candidate tokens per second.
+ * @returns {boolean} Whether the rate is finite, positive and within range.
+ */
+function isRankingThroughput(rate) {
+  return Number.isFinite(rate) && rate > 0 && rate <= MAX_RANKING_TOKENS_PER_SECOND;
 }
 
 /**
@@ -12698,7 +12710,7 @@ app.get('/api/analytics/models', async (req, res) => {
     if (!rec.mtps || !rec.mc) continue;
     for (const [name, tps] of Object.entries(rec.mtps)) {
       const count = rec.mc[name] || 0;
-      if (count <= 0 || !(tps > 0)) continue;
+      if (count <= 0 || !isRankingThroughput(tps)) continue;
       if (!models[name]) {
         models[name] = {
           windows: Object.fromEntries(Object.keys(windows).map(k => [k, { sum: 0, requests: 0 }]))
@@ -12740,7 +12752,7 @@ app.get('/api/analytics/models', async (req, res) => {
           if (!Number.isFinite(value?.tps) || !Number.isFinite(value?.requests)) {
             throw new Error('Invalid peer performance window');
           }
-          return [key, { tps: value.tps, requests: value.requests }];
+          return [key, isRankingThroughput(value.tps) ? { tps: value.tps, requests: value.requests } : { tps: 0, requests: 0 }];
         }));
         return { name: `${backend.name}/${row.model}`, backend: backend.name,
           isRemote: true, model: row.model, windows: modelWindows };

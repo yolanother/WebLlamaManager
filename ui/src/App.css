@@ -4,7 +4,7 @@
  * root for license terms.
  *
  * Defines themeable ambient backgrounds, shared glass controls and surfaces,
- * the responsive masonry dashboard, accessible performance-history controls, and the
+ * the responsive masonry dashboard, compact model rankings, accessible performance-history controls, and the
  * full-screen appliance presentation.
  */
 
@@ -4085,6 +4085,51 @@ input::placeholder {
 .charts-grid > * {
   break-inside: avoid;
   margin-bottom: 20px;
+}
+
+.model-rank-scale {
+  color: var(--text-secondary);
+  font-size: 11px;
+  margin: 0 0 12px;
+}
+
+.model-rank-list {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.model-rank-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.model-rank-label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-rank-label strong {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-rank-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--overlay-1);
+}
+
+.model-rank-track > div {
+  height: 100%;
+  border-radius: inherit;
 }
 
 .chart-card {

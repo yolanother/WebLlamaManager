@@ -2,7 +2,7 @@
 // Copyright (c) Llama Manager project. Use of this file is governed by the
 // LICENSE file in the repository root.
 //
-// Contains reusable stat cards, progress rings, charts, tooltips, per-model
+// Contains reusable stat cards, progress rings, logarithmic rankings, chart tooltips, per-model
 // performance-history controls, and thermal severity helpers consumed by
 // dashboard-adjacent views.
 
@@ -494,79 +494,47 @@ function backendColor(backend) {
   return REMOTE_BAR_PALETTE[Math.abs(h) % REMOTE_BAR_PALETTE.length];
 }
 
-// Horizontal bar chart ranking models by tok/s for a given window
-// ('24h' | '7d' | '30d' | 'all'), fastest at the top. Data source:
-// /api/analytics/models which aggregates the full analytics history,
-// so it includes every model that has ever served traffic (not just
-// the in-memory recent-requests buffer).
-function ModelTpsRankChart({ modelBreakdown, window = 'all', height = 200 }) {
-  const data = React.useMemo(() => {
-    const models = modelBreakdown?.models || [];
-    return models
-      .map(m => ({
-        key: m.name,
-        // Keep backend prefix in the label but visually demote it so the
-        // actual model name reads first; the color encodes the host too.
-        backend: m.backend,
-        model: m.model,
-        isRemote: m.isRemote,
-        label: m.isRemote ? `${m.backend} · ${m.model}` : m.model,
-        tps: m.windows?.[window]?.tps || 0,
-        requests: m.windows?.[window]?.requests || 0
-      }))
-      .filter(d => d.tps > 0)
-      .sort((a, b) => b.tps - a.tps)
-      .slice(0, 5);  // Top 5 fastest only — keep the widget compact
-  }, [modelBreakdown, window]);
+/**
+ * Render the five fastest models using logarithmic bars and unscaled labels.
+ * @param {Object} props Ranking chart properties.
+ * @param {Object} props.modelBreakdown Historical model averages.
+ * @param {string} [props.window='all'] Aggregation window.
+ * @returns {React.ReactNode} Compact model ranking.
+ */
+function ModelTpsRankChart({ modelBreakdown, window = 'all' }) {
+  const data = (modelBreakdown?.models || [])
+    .map(model => ({
+      key: model.name,
+      backend: model.backend,
+      label: model.isRemote ? `${model.backend} · ${model.model}` : model.model,
+      tps: model.windows?.[window]?.tps,
+    }))
+    .filter(row => Number.isFinite(row.tps) && row.tps > 0 && row.tps <= 10_000)
+    .sort((a, b) => b.tps - a.tps)
+    .slice(0, 5);
 
-  if (data.length === 0) {
-    return (
-      <div className="chart-container" style={{ height }}>
-        <div className="chart-empty">No per-model speed data for this window yet</div>
-      </div>
-    );
+  if (!data.length) {
+    return <p className="model-rank-scale">No per-model speed data for this window yet</p>;
   }
 
-  // Truncate long labels from the front so the model name stays readable
-  const labelFor = (d) => d.label.length > 38 ? '…' + d.label.slice(-37) : d.label;
-
+  const maxLog = Math.log1p(data[0].tps);
   return (
-    <div className="chart-container" style={{ height }}>
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart
-          data={data}
-          layout="vertical"
-          margin={{ top: 5, right: 48, left: 5, bottom: 5 }}
-        >
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-axis-line)" horizontal={false} />
-          <XAxis type="number" tick={{ fill: 'var(--chart-axis-text)', fontSize: 10 }} tickLine={false} axisLine={false} />
-          <YAxis
-            type="category"
-            dataKey="label"
-            tick={({ x, y, payload }) => {
-              const d = data.find(r => r.label === payload.value);
-              if (!d) return null;
-              return (
-                <g transform={`translate(${x},${y})`}>
-                  <text x={-6} y={0} dy={4} textAnchor="end" fill={d.isRemote ? 'var(--text-tertiary)' : 'var(--series-5)'} fontSize={11}>
-                    {labelFor(d)}
-                  </text>
-                </g>
-              );
-            }}
-            tickLine={false}
-            axisLine={false}
-            width={260}
-          />
-          <Tooltip content={<ChartTooltip unit=" tok/s" />} />
-          <Bar dataKey="tps" name="tok/s" radius={[0, 4, 4, 0]} label={{ position: 'right', fill: 'var(--chart-value-text)', fontSize: 11, formatter: (v) => v.toFixed(1) }}>
-            {data.map((entry) => (
-              <Cell key={entry.key} fill={backendColor(entry.backend)} />
-            ))}
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
+    <>
+      <p className="model-rank-scale">Bar lengths use a logarithmic scale</p>
+      <ol className="model-rank-list">
+        {data.map(row => (
+          <li key={row.key}>
+            <div className="model-rank-label">
+              <span>{row.label}</span>
+              <strong>{row.tps.toLocaleString(undefined, { maximumFractionDigits: 1 })} tok/s</strong>
+            </div>
+            <div className="model-rank-track" aria-hidden="true">
+              <div style={{ width: `${(100 * Math.log1p(row.tps)) / maxLog}%`, backgroundColor: backendColor(row.backend) }} />
+            </div>
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }
 
