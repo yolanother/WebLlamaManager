@@ -260,6 +260,26 @@ without putting disk persistence on the realtime critical path. Background
 starvation prevention may interleave work after a bounded interactive burst, but
 it never allows background work to bypass a queued realtime request.
 
+### OpenCode session switches
+
+Keep a stable conversation cache key for each session when the client supplies one.
+If session B displaces session A from a physical slot, a later text-only turn from
+A can restore A's snapshot on the same host, even after a worker restart. The
+request still supplies its conversation history. The snapshot lets the worker
+skip processing the matching prefix.
+
+Each host stores its own snapshots. Restoring Frostburn's snapshot does not
+depend on Drakemore or its RTX 3090. A request routed to another host uses that
+host's compatible snapshot when available and otherwise prefills from the prompt.
+
+A restore requires the same authorization scope and a compatible model and
+worker fingerprint. An active slot cannot be restored over, and slot ownership
+must still match the session when the snapshot is taken. An interrupted save
+preserves the last good snapshot. Snapshots are subject to the disk limits above,
+and cache telemetry distinguishes a restore from the actual number of tokens
+reused. Missing, incompatible, or failed snapshots fall back to cold prefill.
+Use the per-request cache opt-out above to disable reuse for a turn.
+
 ## Capabilities and observability
 
 Each model entry gains a versioned `context_management` object separate from
@@ -270,8 +290,12 @@ Capabilities are resolved from each concrete router descriptor. A text-capable
 multimodal/mmproj child still advertises exact count and render support, but it
 does not advertise affinity, persisted KV, prepared contexts, or idle prefill
 because current llama.cpp children return `501` for `/slots` actions in that
-configuration. Ordinary generation remains available without manager slot
-pinning; strict prepared use returns `CONTEXT_PREFILL_UNSUPPORTED` explicitly.
+configuration. The Qwen4 exception is limited to verified b13057 engine builds
+with the vision projector enabled and text-only requests. Image-bearing requests,
+older engines, and unverified builds keep the conservative path. A build label
+supplied by a client cannot enable slot persistence. Ordinary generation remains
+available when slot operations are unsupported, and strict prepared use returns
+`CONTEXT_PREFILL_UNSUPPORTED`.
 
 Telemetry distinguishes:
 
